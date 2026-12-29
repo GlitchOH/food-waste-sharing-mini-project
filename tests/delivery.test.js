@@ -90,10 +90,13 @@ L.run(async () => {
   for (const s of ['s1', 's2', 's3', 's4']) await d.check('#' + s);
   await d.click('#gbtn');
   await z.locator('text=PAID DELIVERY ₹90').first().waitFor();
-  await z.locator('[data-ask]', { hasText: '₹90' }).click();
+  A.equal(await z.locator('.choose select').inputValue(), '0');
+  await z.locator('.choose select').selectOption('20');
+  await z.locator('[data-ask]', { hasText: '₹90 and ₹20 tip' }).click();
   await it(c, 'reqs', Z).waitFor();
   t = await it(c, 'reqs', Z).textContent();
-  A.match(t, /Accept for ₹90/);
+  A.match(t, /Accept for ₹110/);
+  A.match(t, /adds a ₹20 tip/);
   A.match(t, /paid by the recipient/);
   A.equal(await it(v, 'reqs', Z).locator('[data-do=claim]').count(), 0);
   await c.selectOption('#fm', 'free');
@@ -133,10 +136,11 @@ L.run(async () => {
   };
   let s = await fees();
   const f0 = +s[5].slice(1);
-  await m2.locator('[data-do=paid]').click();
+  await m2.locator('[data-do=paid]', { hasText: 'I received ₹110 (₹90 and ₹20 tip)' }).click();
   await d.waitForFunction(x => +document.querySelectorAll('#dcounts dd')[5].textContent.slice(1) === x + 90, f0);
   s = await fees();
   A.deepEqual(s.slice(0, 4), ['1', '1', '1', '2']);
+  A.match(await d.textContent('#dcounts'), /Tips recorded as paid₹20/);
   await go(d, 'give');
   await own(Z).locator('text=Payment: Paid').waitFor();
   ok('release keeps the request; unpaid fee not counted, paid fee counted: ' + s);
@@ -176,6 +180,9 @@ L.run(async () => {
     );
   for (const [m, o, x] of [
     ['cheaper', { charge: 1 }],
+    ['tip too high', { tip: 101 }],
+    ['tip below zero', { tip: -5 }],
+    ['tip with free delivery', { method: 'free', charge: 0, pay: '', tip: 20 }],
     ['zero', { charge: 0, pay: '' }],
     ['prepaid', { pay: 'paid' }],
     ['method not offered', { method: 'free', charge: 0, pay: '' }],

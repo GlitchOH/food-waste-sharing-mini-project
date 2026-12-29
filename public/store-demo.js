@@ -3,7 +3,7 @@
 window.makeDemoStore = function (MOVES, ledger) {
   const KEY = 'baakki-v3', OLD = 'baakki-v2', ME = 'baakki-me', MIN = 60000;
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const NOTASKED = { method: '', recipientId: '', destArea: '', destLat: null, destLng: null, charge: 0, pay: '' };
+  const NOTASKED = { method: '', recipientId: '', destArea: '', destLat: null, destLng: null, charge: 0, tip: 0, pay: '' };
   const NOLIMIT = { room: 0, cold: 0, hot: 0, source: '', updated: 0 };
   let mem = null, meMem = '', onUser = () => {}, onPublic = () => {}, onPosts = null, onUsers = null, onMeta = null, onProfile = null, onLeaders = null;
 
@@ -29,7 +29,7 @@ window.makeDemoStore = function (MOVES, ledger) {
         status, volunteerId: v || '', volunteer: v ? users[v].name : '', eta: 0, rev: 0, log, phone: u.phone, address: u.place, ...NOTASKED, method: v ? 'free' : '', methods: ['free'], fee: 0, payer: '', maxKm: 0, dnote: '', price: 0 };
     };
     const offer = (x, methods, fee, payer) => Object.assign(x, { methods, fee: fee || 0, payer: payer || '', maxKm: fee ? 15 : 0, dnote: fee ? 'Call from the gate.' : '' });
-    const ask = (x, method) => { x.log.push({ k: 'request', by: 'r1', at: x.created, t: 'Mannuthy' }); return Object.assign(x, { status: 'requested', method, recipientId: 'r1', destArea: 'Mannuthy', destLat: 10.53, destLng: 76.27, charge: method === 'paid' ? x.fee : 0, pay: method === 'paid' ? 'pending' : '', dest: { uid: 'r1', name: users.r1.name, phone: users.r1.phone, place: users.r1.place } }); };
+    const ask = (x, method) => { x.log.push({ k: 'request', by: 'r1', at: x.created, t: 'Mannuthy' }); return Object.assign(x, { status: 'requested', method, recipientId: 'r1', destArea: 'Mannuthy', destLat: 10.53, destLng: 76.27, charge: method === 'paid' ? x.fee : 0, tip: method === 'paid' ? 20 : 0, pay: method === 'paid' ? 'pending' : '', dest: { uid: 'r1', name: users.r1.name, phone: users.r1.phone, place: users.r1.place } }); };
     const sales = f => [Object.assign(f('d5', 'Meals with fish curry', 4, 'non', 45, 110, 'hot', 'Fish', 'open'), { methods: ['buy'], price: 120 }), Object.assign(f('d5', 'Porotta and vegetable kurma', 2, 'veg', 25, 85, 'hot', 'Wheat, nuts', 'open'), { methods: ['buy'], price: 50 })];
     const d = { users, needs: { r1: { area: 'Mannuthy', lat: 10.53, lng: 76.27, qty: 30, type: 'veg', created: n, until: n + 300 * MIN } }, reports: [], settings: NOLIMIT, verified: { d1: { name: users.d1.name, category: 'hostel', at: n } },
       requests: { v2: { name: users.v2.name, category: 'ngo', contact: 'Sample Coordinator', regNo: 'SAMPLE-001', about: 'Collects extra food in the town every evening.', status: 'pending', reason: '', created: n, decided: 0 } },

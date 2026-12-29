@@ -1,6 +1,7 @@
 {
 const MIN = 60000, DAY = 1440 * MIN, NEAR_KM = 25; // NEAR_KM: volunteers are not alerted about food farther away than this
 const MAX_FEE = 1000; // rupees, for transport only. Change it in firestore.rules too.
+const TIPS = [10, 20, 30, 50, 100]; // rupees, offered with paid delivery. The highest is also in firestore.rules.
 const MAX_PRICE = 50; // rupees for each serving of low-price food. Change it in firestore.rules too.
 const SELLERS = ['restaurant', 'hotel', 'bakery', 'catering']; // only these donors can ask for a low price
 const byHand = m => m === 'self' || m === 'buy'; // the recipient comes to the donor
@@ -15,13 +16,13 @@ const state = p => gone(p) ? 'expired' : p.status;
 const step = (k, set, note = () => '') => (u, p, a) => ({ ...set(u, p, a), log: [...p.log, { k, by: u.uid, at: Date.now(), t: String(note(u, p, a)).slice(0, 200) }] });
 const donorOf = (p, u) => p.donorId === u.uid, holder = (p, u) => p.volunteerId === u.uid;
 const asker = (p, u) => !!p.recipientId && p.recipientId === u.uid;
-const NOBODY = { volunteerId: '', volunteer: '', eta: 0 }, NOTASKED = { method: '', recipientId: '', destArea: '', destLat: null, destLng: null, charge: 0, pay: '' };
+const NOBODY = { volunteerId: '', volunteer: '', eta: 0 }, NOTASKED = { method: '', recipientId: '', destArea: '', destLat: null, destLng: null, charge: 0, tip: 0, pay: '' };
 // Listings saved by an earlier version lack some fields. Fill them, so one old record cannot break the page.
 const whole = p => ({ category: '', area: '', lat: null, lng: null, storage: '', allergens: 'Not recorded', prep: 'Not recorded', ...NOBODY, ...NOTASKED, methods: ['free'], fee: 0, payer: '', maxKm: 0, dnote: '', price: 0, rev: 0, confirmed: false, log: [], ...p });
 const closePay = p => p.pay === 'pending' ? 'cancelled' : p.pay;
 const TERMS = ['methods', 'fee', 'payer', 'maxKm', 'dnote', 'price'];
 // What a recipient's request writes. The charge is always the donor's listed fee, or zero.
-const asked = (u, p, a) => ({ status: byHand(a.method) ? 'reserved' : 'requested', method: a.method, recipientId: u.uid, destArea: u.area, destLat: about(u.lat), destLng: about(u.lng), charge: a.method === 'paid' ? p.fee : 0, pay: a.method === 'paid' ? 'pending' : '' });
+const asked = (u, p, a) => ({ status: byHand(a.method) ? 'reserved' : 'requested', method: a.method, recipientId: u.uid, destArea: u.area, destLat: about(u.lat), destLng: about(u.lng), charge: a.method === 'paid' ? p.fee : 0, tip: a.method === 'paid' ? a.tip || 0 : 0, pay: a.method === 'paid' ? 'pending' : '' });
 const canAsk = (p, u) => p.status === 'open' && !gone(p) && u.role === 'recipient';
 const MOVES = {
   edit: { ok: (p, u) => donorOf(p, u) && ACTIVE.includes(p.status) && !gone(p), set: step('edit', (u, p, a) => ({ ...a.set, rev: p.rev + 1 }), (u, p, a) => changes(p, a)), say: 'Changes saved.' },
@@ -94,6 +95,7 @@ function km(a, b) {
   return 12742 * Math.asin(Math.sqrt(h));
 }
 const about = v => v == null ? null : Math.round(v * 100) / 100; // listings and requests show a rounded map point only
+const total = p => Number(p.charge) + Number(p.tip), plusTip = p => p.tip ? ` (${rs(p.charge)} and ${rs(p.tip)} tip)` : '';
 const rs = n => '₹' + (typeof n === 'string' && n.includes('.') ? n : Number(n));
 function changes(p, a) {
   const s = a.set, out = [], say = (k, name, f = x => x) => { if (k in s && s[k] !== p[k]) out.push(`${name} ${f(p[k])} to ${f(s[k])}`); };
@@ -165,7 +167,7 @@ function notices() {
       const t = {
         donor: { request: `Delivery of ${f} was requested for ${e.t}.`, reserve: `${f} was reserved for ${p.price ? 'pickup at ' + rs(p.price) : 'self pickup'}.`, unrequest: `The request for ${f} was cancelled.${s === 'open' ? ' It is available again.' : ''}`, claim: `${e.t} accepted ${f}.`, eta, onway: way, received: `The recipient confirmed that ${f} arrived.`, release: `${e.t} cancelled the pickup of ${f}.${s === 'open' ? ' It is available again.' : ''}`, pickup: `${p.volunteer} picked up ${f}.${p.confirmed ? '' : ' Please confirm the handover.'}`, deliver: `${p.volunteer} delivered ${f}.`, paid: p.payer === 'donor' ? `Your ${rs(p.charge)} payment for ${f} was recorded.` : '', remove: `An admin removed your listing ${f}.` },
         volunteer: { edit: `The donor changed ${f}: ${e.t}.`, cancel: `The donor cancelled ${f}. ${stop}`, unrequest: `The recipient cancelled the request for ${f}. ${stop}`, handover: `Collection of ${f} is confirmed.`, paycancel: `An admin marked the payment for ${f} as cancelled.`, remove: `An admin removed ${f}. ${stop}` },
-        recipient: { edit: `The donor changed ${f}: ${e.t}.`, cancel: `The donor cancelled ${f}. It will not be coming.`, claim: `${e.t} will bring ${f}.`, eta: eta && `${p.volunteer} will reach the donor about ${when(p.eta)} for ${f}.`, onway: way, release: `${e.t} can no longer bring ${f}. Your request is waiting for someone else.`, handover: `${f} was handed over.`, pickup: `${f} was picked up and is coming to you.`, deliver: `${f} was delivered. Please confirm that you received it.`, paid: p.payer === 'recipient' ? `Your ${rs(p.charge)} payment for ${f} was recorded.` : '', remove: `An admin removed ${f}. It will not be coming.`, unrequest: `An admin cancelled your request for ${f}.` }
+        recipient: { edit: `The donor changed ${f}: ${e.t}.`, cancel: `The donor cancelled ${f}. It will not be coming.`, claim: `${e.t} will bring ${f}.`, eta: eta && `${p.volunteer} will reach the donor about ${when(p.eta)} for ${f}.`, onway: way, release: `${e.t} can no longer bring ${f}. Your request is waiting for someone else.`, handover: `${f} was handed over.`, pickup: `${f} was picked up and is coming to you.`, deliver: `${f} was delivered. Please confirm that you received it.`, paid: p.payer === 'recipient' || p.tip ? `Your ${rs(p.payer === 'recipient' ? total(p) : p.tip)} ${p.payer === 'recipient' ? 'payment' : 'tip'} for ${f} was recorded.` : '', remove: `An admin removed ${f}. It will not be coming.`, unrequest: `An admin cancelled your request for ${f}.` }
       }[as][e.k];
       if (t) said[e.k === 'edit' ? e.k + e.at : e.k] = { at: e.at, text: t }; // only the latest of each kind
     }
@@ -178,7 +180,7 @@ function notices() {
     if (due && soon > me.created && !me.skipped.includes(p.id) && (s === 'open' ? me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')) : MOVES.claim.ok(p, me))) add(p.id + 'last', soon, `Ending soon: ${f}, ${p.qty} servings in ${p.area}. Nobody has taken it yet.`);
     const same = packs.get(p.donorId + p.created) || [];
     if (s === 'open' && same[0] === p.id && p.created > me.created && (me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')))) add(p.donorId + p.created + 'new', p.created, `New ${p.price ? 'low-price ' : ''}food: ${f}, ${same.length > 1 ? same.length + ' packs of ' : ''}${p.qty} servings in ${p.area}${p.price ? ', ' + rs(p.price) + (same.length > 1 ? ' a pack' : ' in all') : ''}.`);
-    if (s === 'requested' && MOVES.claim.ok(p, me) && !me.skipped.includes(p.id)) { const at = p.log.findLast(e => e.k === 'request')?.at || 0; if (at > me.created) add(p.id + 'ask' + at, at, `New ${p.method} delivery request${p.charge ? ' for ' + rs(p.charge) : ''}: ${f}, ${p.area} to ${p.destArea}.`); }
+    if (s === 'requested' && MOVES.claim.ok(p, me) && !me.skipped.includes(p.id)) { const at = p.log.findLast(e => e.k === 'request')?.at || 0; if (at > me.created) add(p.id + 'ask' + at, at, `New ${p.method} delivery request${p.charge ? ' for ' + rs(total(p)) + plusTip(p) : ''}: ${f}, ${p.area} to ${p.destArea}.`); }
   }
   about = '#give'; if (me.role === 'donor') for (const x of wanted()) if (x.created > me.created) add('need' + x.id + x.created, x.created, `${needText(x)} ${x.qty === 1 ? 'is' : 'are'} needed in ${x.area} before ${when(x.until)}.`);
   about = '#account'; if (request?.decided && request.status !== 'pending') add('ver' + request.decided, request.decided, request.status === 'approved' ? 'Your account is verified.' : `Your verification request was not approved.${request.reason ? ' ' + request.reason : ''}`);
@@ -210,7 +212,7 @@ const tag = (m, p) => `<span class="m ${m}">${METHOD[m]}${m === 'paid' ? ' ' + r
 const each = p => { const n = p.price / p.qty; return rs(n % 1 ? n.toFixed(2) : n); };
 const cost = p => `<p>${rs(p.price)} for all ${Number(p.qty)} servings, ${each(p)} each. Collect it and pay the seller directly.</p>`;
 const offers = p => p.methods.includes('buy') ? `<p class="tags">${tag('buy', p)}</p>${cost(p)}` : `<p class="tags">${['free', 'paid', 'self'].filter(m => p.methods.includes(m)).map(m => tag(m, p)).join('')}</p>${p.methods.includes('paid') ? `<p><small>The food is free. The ${rs(p.fee)} is for transport and is paid by the ${p.payer}.${p.maxKm ? ` Up to ${p.maxKm} km.` : ''}${p.dnote ? ' ' + esc(p.dnote) : ''}</small></p>` : ''}`;
-const chosen = p => p.method && p.method !== 'buy' ? `<p class="tags">${tag(p.method, p)}</p>${p.method === 'paid' ? `<p>The food is free. Transport fee ${rs(p.charge)}, paid by the ${p.payer} directly to the delivery person. Payment: <strong>${PAY[state(p) === 'expired' ? 'cancelled' : p.pay]}</strong>.${p.dnote ? ' ' + esc(p.dnote) : ''}</p>` : ''}` : offers(p);
+const chosen = p => p.method && p.method !== 'buy' ? `<p class="tags">${tag(p.method, p)}</p>${p.method === 'paid' ? `<p>The food is free. Transport fee ${rs(p.charge)}, paid by the ${p.payer} directly to the delivery person.${p.tip ? ` The recipient adds a <strong>${rs(p.tip)} tip</strong>.` : ''} Payment: <strong>${PAY[state(p) === 'expired' ? 'cancelled' : p.pay]}</strong>.${p.dnote ? ' ' + esc(p.dnote) : ''}</p>` : ''}` : offers(p);
 // How far a listing has come, once someone has taken it
 function track(p) {
   const s = state(p); if (!p.method || !['requested', 'reserved', ...TAKEN, 'collected', 'delivered'].includes(s)) return '';
@@ -277,7 +279,7 @@ function drawCollect() {
   draw('past', past.slice(0, 10).map(p => `<article class="item">${head(p, status(p))}<p>${esc(p.donor)}, ${esc(p.area)}. ${Number(p.qty)} servings.</p>${chosen(p)}${p.status === 'cancelled' ? '<p>The donor cancelled this listing.</p>' : ''}${MOVES.received.ok(p, me) ? `<div class="acts">${btn('received', p, 'I received it')}</div>` : ''}${state(p) === 'delivered' && !p.confirmed && !rec ? '<p><small>Waiting for the donor or recipient to confirm. It counts in your profile after that.</small></p>' : ''}${review(p)}${problem(p)}</article>`).join(''));
 
   const fm = $('fm').value, asks = posts.filter(p => state(p) === 'requested' && !me.skipped.includes(p.id));
-  part1('reqs', asks.filter(p => !fm || p.method === fm).sort((a, b) => a.by - b.by), p => `<article class="item">${head(p, timeLeft(p))}${chosen(p)}${trip(p)}${giver(p)}${pic(p)}${facts(p)}${safety(p)}<div class="acts">${MOVES.claim.ok(p, me) ? btn('claim', p, p.method === 'paid' ? `Accept for ${rs(p.charge)}` : 'Accept free delivery') : '<p>Paid deliveries are for accounts registered as a delivery person.</p>'}<button class="alt" data-skip="${esc(p.id)}">Reject</button></div></article>`, empty(asks.length ? 'No requests of this kind right now.' : 'No one is waiting for a delivery right now.'));
+  part1('reqs', asks.filter(p => !fm || p.method === fm).sort((a, b) => (me.category === 'courier' && (b.method === 'paid') - (a.method === 'paid')) || a.by - b.by), p => `<article class="item">${head(p, timeLeft(p))}${chosen(p)}${trip(p)}${giver(p)}${pic(p)}${facts(p)}${safety(p)}<div class="acts">${MOVES.claim.ok(p, me) ? btn('claim', p, p.method === 'paid' ? `Accept for ${rs(total(p))}` : 'Accept free delivery') : '<p>Paid deliveries are for accounts registered as a delivery person.</p>'}<button class="alt" data-skip="${esc(p.id)}">Reject</button></div></article>`, empty(asks.length ? 'No requests of this kind right now.' : 'No one is waiting for a delivery right now.'));
 
   const q = $('q').value.trim().toLowerCase(), t = $('ft').value, c = $('fc').value, w = rec ? $('fw').value : 'free', d = +$('fd').value, o = $('fo').value, all = posts.filter(p => state(p) === 'open' && (rec || p.methods.includes('free'))), near = p => km(me, p) ?? 1e9;
   part1('open', all.filter(p => (!t || p.type === t) && (!c || p.category === c) && (!w || p.methods.includes(w)) && (!d || near(p) <= d) && (!q || [p.food, p.area, p.donor].join(' ').toLowerCase().includes(q)))
@@ -291,7 +293,7 @@ function jobCard(p) {
     (s === 'delivered' ? '' : `<p>Collect from: ${esc(c ? c.place : 'loading…')}<br>Donor phone: ${phone(c)}. ${c ? maps(c.place, p.area, 'Directions in Google Maps') : ''}</p>`) +
     (to ? `<p>Deliver to: ${esc(to.name)}, ${esc(to.place)}<br>Recipient phone: ${phone(to)}. ${maps(to.place, p.destArea, 'Directions to the recipient')}</p>` : p.recipientId || s === 'delivered' ? '' : '<p>No recipient asked for this food. Take it to people in need yourself.</p>') +
     (TAKEN.includes(s) ? `<p>${p.eta ? `You said you will arrive about ${when(p.eta)}.` : 'Tell the donor when you will arrive.'}</p><div class="acts"><label>Arriving in<select class="keep" id="eta-${esc(p.id)}" data-was=""><option value="">Choose</option>${[5, 10, 15, 20, 30, 45, 60, 90].map(m => `<option value="${m}">${m} minutes</option>`).join('')}</select></label><button class="alt" data-eta="${esc(p.id)}">Send arrival time</button>${s === 'claimed' ? btn('onway', p, "I'm on the way") : ''}${btn('pickup', p, 'Food picked up', s === 'claimed')}${btn('release', p, "I can't collect it", 1, 'Tap again to cancel the pickup')}</div>`
-      : `<div class="acts">${s === 'collected' ? btn('deliver', p, 'Mark as delivered') : ''}${p.pay === 'pending' ? btn('paid', p, `I received the ${rs(p.charge)}`, s === 'collected') : ''}</div>`) + problem(p) + '</article>';
+      : `<div class="acts">${s === 'collected' ? btn('deliver', p, 'Mark as delivered') : ''}${p.pay === 'pending' ? btn('paid', p, `I received ${rs(total(p))}${plusTip(p)}`, s === 'collected') : ''}</div>`) + problem(p) + '</article>';
 }
 // A recipient's request
 function askedCard(p) {
@@ -306,7 +308,7 @@ function choice(p) {
   const id = esc(p.id);
   if (choosing?.id !== p.id || !p.methods.includes(choosing.method)) return `<div class="acts">${['free', 'paid', 'self', 'buy'].filter(m => p.methods.includes(m)).map((m, i) => `<button class="${i ? 'alt' : ''}" data-choose="${m}" data-id="${id}">${{ free: 'Free delivery', paid: `Paid delivery ${rs(p.fee)}`, self: 'Self pickup', buy: `Buy for ${rs(p.price)}` }[m]}</button>`).join('')}</div>`;
   const m = choosing.method;
-  return `<div class="choose"><p class="tags">${tag(m, p)}</p><p>${{ free: 'A volunteer or NGO brings the food to you. You pay nothing.', paid: `The food is free. The transport fee is <strong>${rs(p.fee)}</strong>, and <strong>${p.payer === 'recipient' ? 'you pay it' : 'the donor pays it'}</strong> directly to the delivery person, in cash or another way you agree.`, self: `You collect the food yourself before ${when(p.by)}. You pay nothing. The pickup address is shown after you confirm.`, buy: `You collect the food yourself before ${when(p.by)} and pay <strong>${rs(p.price)}</strong> to the seller then, in cash or another way you agree. Baakki takes no money. The pickup address is shown after you confirm.` }[m]}</p>${byHand(m) ? '' : `<p>Deliver to: ${esc(me.place)}, ${esc(me.area)}. <a href="#account">Change</a></p>`}<p>This takes all ${Number(p.qty)} servings.</p><div class="acts"><button data-ask="${m}" data-id="${id}" data-fee="${Number(p.fee)}" data-payer="${esc(p.payer)}" data-price="${Number(p.price)}">${m === 'self' ? 'Confirm self pickup' : m === 'buy' ? `Reserve, pay ${rs(p.price)} at pickup` : m === 'paid' ? `Confirm paid delivery ${rs(p.fee)}` : 'Confirm free delivery'}</button><button class="alt" data-choose="" data-id="${id}">Back</button></div></div>`;
+  return `<div class="choose"><p class="tags">${tag(m, p)}</p><p>${{ free: 'A volunteer or NGO brings the food to you. You pay nothing.', paid: `The food is free. The transport fee is <strong>${rs(p.fee)}</strong>, and <strong>${p.payer === 'recipient' ? 'you pay it' : 'the donor pays it'}</strong> directly to the delivery person, in cash or another way you agree.`, self: `You collect the food yourself before ${when(p.by)}. You pay nothing. The pickup address is shown after you confirm.`, buy: `You collect the food yourself before ${when(p.by)} and pay <strong>${rs(p.price)}</strong> to the seller then, in cash or another way you agree. Baakki takes no money. The pickup address is shown after you confirm.` }[m]}</p>${byHand(m) ? '' : `<p>Deliver to: ${esc(me.place)}, ${esc(me.area)}. <a href="#account">Change</a></p>`}${m === 'paid' ? `<label>Add a tip for the delivery person <small>(optional)</small><select id="tip-${id}"><option value="0">No tip</option>${TIPS.map(t => `<option value="${t}"${choosing.tip === t ? ' selected' : ''}>${rs(t)}</option>`).join('')}</select></label><p><small>You pay the tip, and the delivery person keeps all of it. They see it before they accept, so it cannot be changed after you confirm.</small></p>` : ''}<p>This takes all ${Number(p.qty)} servings.</p><div class="acts"><button data-ask="${m}" data-id="${id}" data-fee="${Number(p.fee)}" data-payer="${esc(p.payer)}" data-price="${Number(p.price)}">${m === 'self' ? 'Confirm self pickup' : m === 'buy' ? `Reserve, pay ${rs(p.price)} at pickup` : m === 'paid' ? `Confirm paid delivery ${rs(p.fee)}${choosing.tip ? ` and ${rs(choosing.tip)} tip` : ''}` : 'Confirm free delivery'}</button><button class="alt" data-choose="" data-id="${id}">Back</button></div></div>`;
 }
 /* contribution: everything below is worked out from the ledger and reviews each time, never stored */
 const WEEK = 7 * DAY, sumQty = a => a.reduce((n, x) => n + Number(x.qty), 0), valid = (a, kind) => a.filter(x => x.kind === kind && !x.void);
@@ -394,7 +396,7 @@ function deliveryStats() {
   const all = counted(), n = f => all.filter(f).length, done = m => n(p => p.method === m && p.status === 'delivered'), fees = a => a.reduce((t, p) => t + Number(p.charge), 0);
   const sold = all.filter(p => p.method === 'buy' && p.status === 'collected');
   return rows2([['Self pickups completed', n(p => p.method === 'self' && p.status === 'collected')], ['Free deliveries completed', done('free')], ['Paid deliveries completed', done('paid')], ['Successful deliveries in total', n(p => p.status === 'delivered')],
-    ['Delivery requests waiting', n(p => state(p) === 'requested')], ['Transport fees recorded as paid', rs(fees(all.filter(p => p.method === 'paid' && p.pay === 'paid')))], ['Low-price sales completed', sold.length], ['Servings saved by low-price sales', sumQty(sold)]]);
+    ['Delivery requests waiting', n(p => state(p) === 'requested')], ['Transport fees recorded as paid', rs(fees(all.filter(p => p.method === 'paid' && p.pay === 'paid')))], ['Tips recorded as paid', rs(all.filter(p => p.pay === 'paid').reduce((t, p) => t + Number(p.tip || 0), 0))], ['Low-price sales completed', sold.length], ['Servings saved by low-price sales', sumQty(sold)]]);
 }
 function drawImpact() {
   const all = counted(), of = (...s) => all.filter(p => s.includes(state(p)) && !p.price), ended = s => all.filter(p => state(p) === s).length, sum = a => a.reduce((n, p) => n + Number(p.qty), 0), done = of('delivered');
@@ -712,7 +714,7 @@ async function press(b, d) {
       if (p.maxKm && far > p.maxKm + 1.4) throw Error(`This donor delivers up to ${p.maxKm} km, and you are about ${Math.round(far)} km away.`);
     }
     if (m === 'buy' && p.price !== +d.price) throw Error('The seller changed the price. Please check it again.');
-    const action = byHand(m) ? 'reserve' : 'request'; await store.move(id, action, { method: m, fee: p.fee, payer: p.payer, price: p.price, dest: { uid: me.uid, name: me.name, phone: me.phone, place: byHand(m) ? '' : me.place } });
+    const action = byHand(m) ? 'reserve' : 'request'; await store.move(id, action, { method: m, fee: p.fee, payer: p.payer, price: p.price, tip: m === 'paid' ? Number($('tip-' + id).value) : 0, dest: { uid: me.uid, name: me.name, phone: me.phone, place: byHand(m) ? '' : me.place } });
     choosing = null; render(); toast(MOVES[action].say); $('v-collect').scrollIntoView(); return;
   }
   if (d.rate) {
@@ -759,7 +761,7 @@ function saveRecords() {
   const mine = counted().filter(p => me.admin || donorOf(p, me) || holder(p, me) || asker(p, me)).sort((a, b) => b.created - a.created); if (!mine.length) throw Error('There are no records yet.');
   const stamp = t => ymd(new Date(t)) + ' ' + hhmm(new Date(t)), cell = v => { const s = String(v ?? ''); return '"' + (/^[=+\-@\t\r]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"'; };
   const cols = [['Posted', p => stamp(p.created)], ['Food', p => p.food], ['Type', p => p.type === 'non' ? 'Non-veg' : 'Veg'], ['Servings', p => p.qty], ['Cooked', p => stamp(p.cooked)], ['Collect before', p => stamp(p.by)], ['Storage', p => STORE[p.storage] || ''], ['Allergens', p => p.allergens], ['Prepared at', p => p.prep],
-    ['Donor', p => p.donor], ['Donor area', p => p.area], ['Going to', p => p.destArea], ['Method', p => ({ free: 'Free delivery', paid: 'Paid delivery', self: 'Self pickup', buy: 'Low-price sale' })[p.method] || ''], ['Delivery person', p => p.volunteer], ['Status', p => LABEL[state(p)]], ['Food price (Rs)', p => p.price || 0], ['Transport fee (Rs)', p => p.charge || 0], ['Payment', p => PAY[p.pay] || '']];
+    ['Donor', p => p.donor], ['Donor area', p => p.area], ['Going to', p => p.destArea], ['Method', p => ({ free: 'Free delivery', paid: 'Paid delivery', self: 'Self pickup', buy: 'Low-price sale' })[p.method] || ''], ['Delivery person', p => p.volunteer], ['Status', p => LABEL[state(p)]], ['Food price (Rs)', p => p.price || 0], ['Transport fee (Rs)', p => p.charge || 0], ['Tip (Rs)', p => p.tip || 0], ['Payment', p => PAY[p.pay] || '']];
   const text = '\ufeff' + [cols.map(c => cell(c[0])), ...mine.map(p => cols.map(c => cell(c[1](p))))].map(r => r.join(',')).join('\r\n'), a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' })); a.download = `baakki-records-${ymd(new Date())}.csv`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   toast(`${mine.length} ${mine.length === 1 ? 'record' : 'records'} saved to your downloads.`);
@@ -793,6 +795,7 @@ document.addEventListener('click', async e => {
   b.disabled = true;
   try { await press(b, d); } catch (x) { toast(x.message); } finally { b.disabled = false; }
 });
+document.addEventListener('change', e => { if (choosing && e.target.id === 'tip-' + choosing.id) { choosing.tip = +e.target.value; render(); } });
 addEventListener('hashchange', () => { route(); render(); scrollTo(0, 0); });
 setInterval(() => { // countdowns, and redraw when a listing expires
   const s = (posts || []).filter(gone).length + '/' + (posts || []).filter(p => Date.now() >= p.by - LAST).length; if (s !== sig) { sig = s; render(); }

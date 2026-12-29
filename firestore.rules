@@ -123,8 +123,10 @@ service cloud.firestore {
           && d.maxKm is int && d.maxKm >= 0 && d.maxKm <= 100 && d.dnote is string && d.dnote.size() <= 200;
       }
       function unassigned(d) { return d.volunteerId == '' && d.volunteer == '' && d.eta == 0; }
+      // An optional tip from the recipient, only with paid delivery. It is fixed once the request is sent.
+      function tip(d) { return d.get('tip', 0); }
       function unrequested(d) {
-        return d.method == '' && d.recipientId == '' && d.destArea == '' && d.destLat == null && d.destLng == null && d.charge == 0 && d.pay == '';
+        return d.method == '' && d.recipientId == '' && d.destArea == '' && d.destLat == null && d.destLng == null && d.charge == 0 && tip(d) == 0 && d.pay == '';
       }
       // The 1.5 km allows for rounded map points.
       function inRange() {
@@ -145,7 +147,7 @@ service cloud.firestore {
       allow create: if active() && me().role == 'donor'
         && next().keys().hasOnly(['donorId', 'donor', 'category', 'area', 'lat', 'lng', 'food', 'qty', 'type', 'cooked', 'by', 'storage', 'allergens',
           'prep', 'hygienic', 'declared', 'photo', 'created', 'status', 'volunteerId', 'volunteer', 'eta', 'rev', 'log',
-          'methods', 'fee', 'payer', 'maxKm', 'dnote', 'price', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'confirmed'])
+          'methods', 'fee', 'payer', 'maxKm', 'dnote', 'price', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'tip', 'pay', 'confirmed'])
         && next().confirmed == false && next().donorId == uid() && next().donor == me().name && next().category == me().category && next().area == me().area
         && geoOk(next()) && foodOk(next()) && withinLimit(next()) && termsOk(next()) && near(next().created)
         && next().status == 'open' && unassigned(next()) && unrequested(next()) && next().rev == 0
@@ -172,16 +174,17 @@ service cloud.firestore {
 
       // Recipient: ask for delivery, or reserve for self pickup. The charge must be exactly the donor's listed fee, or zero.
       allow update: if (step('request') || step('reserve')) && was(['open']) && next().status in ['requested', 'reserved'] && active() && me().role == 'recipient' && live()
-        && changed().hasOnly(['status', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'log'])
+        && changed().hasOnly(['status', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'tip', 'pay', 'log'])
         && next().recipientId == uid() && next().method in resource.data.methods && next().destArea == me().area && destOk()
         && next().charge == (next().method == 'paid' ? resource.data.fee : 0) && next().pay == (next().method == 'paid' ? 'pending' : '')
+        && tip(next()) is int && tip(next()) >= 0 && tip(next()) <= (next().method == 'paid' ? 100 : 0)
         && (byHand(next().method) ? next().status == 'reserved' && logged('reserve') : next().status == 'requested' && logged('request') && inRange())
         && user(resource.data.donorId).blocked == false
         && getAfter(/databases/$(db)/documents/posts/$(id)/private/dest).data.uid == uid();
       // Recipient takes the request back, or an admin does when suspending the recipient.
       allow update: if step('unrequest') && next().status == 'open' && was(['requested', 'reserved', 'claimed', 'onway']) && resource.data.recipientId != ''
         && ((active() && resource.data.recipientId == uid()) || isAdmin())
-        && changed().hasOnly(['status', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'volunteerId', 'volunteer', 'eta', 'log'])
+        && changed().hasOnly(['status', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'tip', 'pay', 'volunteerId', 'volunteer', 'eta', 'log'])
         && unrequested(next()) && unassigned(next()) && logged('unrequest');
 
       // Delivery person: accept a request, or accept food directly when the donor offers free delivery.
