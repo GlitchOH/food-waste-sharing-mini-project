@@ -134,7 +134,7 @@ function route() {
   $('v-loading').hidden = true;
   for (const v of Object.keys(VIEWS)) $('v-' + v).hidden = v !== view;
   if (view !== 'home') { const h = view === 'collect' ? $('openhead') : $('v-' + view).querySelector('h2'); h?.setAttribute('role', 'heading'); h?.setAttribute('aria-level', '1'); } // the title of the page, for screen readers
-  $('hero').hidden = view !== 'home';
+  $('hero').hidden = view !== 'home'; $('join').hidden = !!me;
   $('cta').innerHTML = me ? `<a class="go" href="#${main()}">${title(main())}</a>` : '<a class="go" href="#signup">Create an account</a><a class="go line" href="#login">Sign in</a>';
   if (view === 'alerts' && before !== 'alerts') readAlerts();
   if (view === 'impact') loadOlder();
@@ -204,6 +204,12 @@ const each = p => { const n = p.price / p.qty; return rs(n % 1 ? n.toFixed(2) : 
 const cost = p => `<p>${rs(p.price)} for all ${Number(p.qty)} servings, ${each(p)} each. Collect it and pay the seller directly.</p>`;
 const offers = p => p.methods.includes('buy') ? `<p class="tags">${tag('buy', p)}</p>${cost(p)}` : `<p class="tags">${['free', 'paid', 'self'].filter(m => p.methods.includes(m)).map(m => tag(m, p)).join('')}</p>${p.methods.includes('paid') ? `<p><small>The food is free. The ${rs(p.fee)} is for transport and is paid by the ${p.payer}.${p.maxKm ? ` Up to ${p.maxKm} km.` : ''}${p.dnote ? ' ' + esc(p.dnote) : ''}</small></p>` : ''}`;
 const chosen = p => p.method && p.method !== 'buy' ? `<p class="tags">${tag(p.method, p)}</p>${p.method === 'paid' ? `<p>The food is free. Transport fee ${rs(p.charge)}, paid by the ${p.payer} directly to the delivery person. Payment: <strong>${PAY[state(p) === 'expired' ? 'cancelled' : p.pay]}</strong>.${p.dnote ? ' ' + esc(p.dnote) : ''}</p>` : ''}` : offers(p);
+// How far a listing has come, once someone has taken it
+function track(p) {
+  const s = state(p); if (!p.method || !['requested', 'reserved', ...TAKEN, 'collected', 'delivered'].includes(s)) return '';
+  const list = byHand(p.method) ? [['reserved', 'Reserved'], ['collected', 'Collected']] : [...(p.recipientId ? [['requested', 'Requested']] : []), ['claimed', 'Accepted'], ['onway', 'On the way'], ['collected', 'Picked up'], ['delivered', 'Delivered']], at = list.findIndex(x => x[0] === s);
+  return `<ol class="track" aria-label="Progress">${[['open', 'Posted'], ...list].map(([, t], i) => `<li class="${i <= at + 1 ? 'on' : ''}"${i === at + 1 ? ' aria-current="step"' : ''}>${t}</li>`).join('')}</ol>`;
+}
 const trip = p => { const d = km(p, { lat: p.destLat, lng: p.destLng }); return `<p>From ${esc(p.area)}${far(p)}<br>To ${esc(p.destArea)}${d == null ? '. Distance not known' : `. About ${d < 10 ? d.toFixed(1) : Math.round(d)} km from the donor`}</p>`; };
 // Phone and address, loaded only for the people allowed to see them. The key changes when the people do.
 function party(p, which) { const k = [p.id, which, p.volunteerId, p.recipientId, p.status === 'open'].join('/'); if (!(k in contacts)) getContact(p.id, which, k); return contacts[k]; }
@@ -243,7 +249,7 @@ function part1(id, list, card, none) {
 function drawGive() {
   const live = p => ACTIVE.includes(state(p)) || MOVES.confirm.ok(p, me); // what needs attention comes first
   part1('posts', posts.filter(p => donorOf(p, me)).sort((a, b) => live(b) - live(a) || b.created - a.created), p => { const s = state(p), live = ACTIVE.includes(s), guest = s === 'reserved' && party(p, 'dest');
-    return `<article class="item">${head(p, status(p))}${chosen(p)}${pic(p)}${facts(p)}${safety(p)}` +
+    return `<article class="item">${head(p, status(p))}${track(p)}${chosen(p)}${pic(p)}${facts(p)}${safety(p)}` +
       (TAKEN.includes(s) ? `<p>${who(p.volunteerId, p.volunteer)} ${s === 'onway' ? 'is on the way' : 'is coming to collect this'}.${p.eta ? ` Arriving about ${when(p.eta)}.` : ''}</p>` : s === 'open' ? '<p>Waiting for someone to take it.</p>' : s === 'requested' ? `<p>Going to ${esc(p.destArea)}. Waiting for a delivery person.</p>` : s === 'reserved' ? `<p>${guest ? `${esc(guest.name)} will collect it. Phone: ${phone(guest)}` : 'A recipient will collect it.'}</p>` : '') +
       (s === 'collected' || s === 'delivered' ? `<p>${byHand(p.method) ? 'Collected by the recipient' : (s === 'delivered' ? 'Delivered by ' : 'Collected by ') + esc(p.volunteer)}.</p>` : '') +
       (live ? `<div class="acts">${TAKEN.includes(s) || s === 'reserved' ? btn('handover', p, p.price ? `Handed over, ${rs(p.price)} received` : 'Food handed over') : ''}<label>Available servings<input class="keep" id="qty-${esc(p.id)}" data-was="${Number(p.qty)}" type="number" min="1" max="5000" value="${Number(p.qty)}"></label><button class="alt" data-qty="${esc(p.id)}">Update</button><button class="alt" data-edit="${esc(p.id)}">Edit</button>${['open', 'requested'].includes(s) ? shareLink(p) : ''}${btn('cancel', p, 'Cancel listing', 1, 'Tap again to cancel')}</div>` : '') + (MOVES.confirm.ok(p, me) ? `<p>${esc(p.volunteer)} recorded the pickup. Please confirm that you handed the food over.</p><div class="acts">${btn('confirm', p, 'Confirm handover')}</div>` : '') + (live || s === 'removed' ? '' : `<div class="acts"><button class="alt" data-again="${esc(p.id)}">Post again</button></div>`) + review(p) + (p.method ? problem(p) : '') + '</article>'; }, empty('Nothing posted yet. Fill in the form to post your first food.'));
@@ -267,7 +273,7 @@ function drawCollect() {
 // A delivery person's job
 function jobCard(p) {
   const s = state(p), c = s === 'delivered' ? undefined : party(p, 'contact'), to = p.recipientId && s !== 'delivered' && party(p, 'dest');
-  return `<article class="item mine">${head(p, `<span>${s === 'collected' && p.recipientId ? 'Picked up' : LABEL[s]}</span>`)}${TAKEN.includes(s) ? `<p>${timeLeft(p)}</p>` : ''}${lastEdit(p)}${chosen(p)}${pic(p)}${giver(p)}${facts(p)}${safety(p)}` +
+  return `<article class="item mine">${head(p, `<span>${s === 'collected' && p.recipientId ? 'Picked up' : LABEL[s]}</span>`)}${track(p)}${TAKEN.includes(s) ? `<p>${timeLeft(p)}</p>` : ''}${lastEdit(p)}${chosen(p)}${pic(p)}${giver(p)}${facts(p)}${safety(p)}` +
     (s === 'delivered' ? '' : `<p>Collect from: ${esc(c ? c.place : 'loading…')}<br>Donor phone: ${phone(c)}. ${c ? maps(c.place, p.area, 'Directions in Google Maps') : ''}</p>`) +
     (to ? `<p>Deliver to: ${esc(to.name)}, ${esc(to.place)}<br>Recipient phone: ${phone(to)}. ${maps(to.place, p.destArea, 'Directions to the recipient')}</p>` : p.recipientId || s === 'delivered' ? '' : '<p>No recipient asked for this food. Take it to people in need yourself.</p>') +
     (TAKEN.includes(s) ? `<p>${p.eta ? `You said you will arrive about ${when(p.eta)}.` : 'Tell the donor when you will arrive.'}</p><div class="acts"><label>Arriving in<select class="keep" id="eta-${esc(p.id)}" data-was=""><option value="">Choose</option>${[5, 10, 15, 20, 30, 45, 60, 90].map(m => `<option value="${m}">${m} minutes</option>`).join('')}</select></label><button class="alt" data-eta="${esc(p.id)}">Send arrival time</button>${s === 'claimed' ? btn('onway', p, "I'm on the way") : ''}${btn('pickup', p, 'Food picked up', s === 'claimed')}${btn('release', p, "I can't collect it", 1, 'Tap again to cancel the pickup')}</div>`
@@ -276,7 +282,7 @@ function jobCard(p) {
 // A recipient's request
 function askedCard(p) {
   const s = state(p), c = s === 'reserved' && party(p, 'contact');
-  return `<article class="item mine">${head(p, `<span>${s === 'collected' ? 'Picked up' : LABEL[s]}</span>`)}${lastEdit(p)}${chosen(p)}${pic(p)}${giver(p)}${facts(p)}${safety(p)}` +
+  return `<article class="item mine">${head(p, `<span>${s === 'collected' ? 'Picked up' : LABEL[s]}</span>`)}${track(p)}${lastEdit(p)}${chosen(p)}${pic(p)}${giver(p)}${facts(p)}${safety(p)}` +
     (s === 'reserved' ? `<p>Collect from: ${esc(c ? c.place : 'loading…')}<br>Donor phone: ${phone(c)}. ${c ? maps(c.place, p.area, 'Directions in Google Maps') : ''}</p><p>Collect it before ${when(p.by)}. ${timeLeft(p)}</p>`
       : s === 'requested' ? '<p>Waiting for a delivery person to accept.</p>' : `<p>${who(p.volunteerId, p.volunteer)} ${s === 'collected' ? 'is bringing it to you' : 'will bring it to you'}.${p.eta && s !== 'collected' ? ` Reaching the donor about ${when(p.eta)}.` : ''}</p>`) +
     (s === 'collected' ? '' : `<div class="acts">${btn('unrequest', p, 'Cancel request', 1, 'Tap again to cancel the request')}</div>`) + problem(p) + '</article>';
@@ -492,7 +498,8 @@ function roleText() {
 }
 // Organisations start with a public profile, private people start without one. Everyone can change it.
 const pickRole = () => { roleText(); $('svis').checked = isOrg($('scat').value); };
-document.querySelectorAll('[name=role]').forEach(r => r.onchange = pickRole); $('scat').onchange = pickRole;
+document.querySelectorAll('[name=role]').forEach(r => r.onchange = pickRole);
+document.querySelectorAll('[data-role]').forEach(a => a.addEventListener('click', () => { document.querySelector(`[name=role][value=${a.dataset.role}]`).checked = true; pickRole(); })); $('scat').onchange = pickRole;
 // Private people get a rounded map point (about 1 km), so listings do not show their home.
 function spot(bad, i, category) { const g = geo(val(i)); if (!g) bad(i, 'Enter the map location like 10.5276, 76.2144, or leave it empty.'); const f = ['individual', 'family'].includes(category) ? 100 : 1e5; return g.lat == null ? g : { lat: Math.round(g.lat * f) / f, lng: Math.round(g.lng * f) / f }; }
 
