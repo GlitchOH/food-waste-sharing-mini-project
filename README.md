@@ -1,1 +1,48 @@
-# food-waste-sharing-mini-project
+# Baakki food share
+
+Website where restaurants, hostels, halls and families give away extra food. It travels by free delivery, paid delivery (transport fee only) or self pickup. The food is always free. Plain HTML, CSS and JavaScript, with Firebase for sign-in and data.
+
+Open `public/index.html` to try it. While `public/config.js` is `null` it runs in demo mode with sample accounts, saved only in that browser.
+
+## Go live
+1. In the Firebase console create a project. Turn on Authentication > Email/Password, and create a Firestore database (production mode, asia-south1).
+2. Firestore > Rules: replace everything with the contents of `firestore.rules`, then Publish. Do this before anyone uses the site.
+3. Project settings > Your apps > Web: copy `firebaseConfig` into `public/config.js` in place of `null`.
+4. Put the `public` folder online: `npx firebase-tools login`, then `npx firebase-tools deploy --only hosting --project YOUR_PROJECT_ID`. If you host it elsewhere, add that address under Authentication > Settings > Authorized domains.
+
+5. Optional: write an email in `BAAKKI_CONTACT` in `public/config.js` to show it on the Help page. In `public/index.html` change `share.jpg` in the `og:image` line to the full address, like `https://YOUR_PROJECT_ID.web.app/share.jpg`, so the picture shows when the link is shared.
+
+If you change `firestore.rules` later, publish the rules again.
+
+## Make an admin
+Create a normal account on the site. In Authentication > Users copy its User UID. In Firestore create collection `admins` with a document whose ID is that UID (any one field, such as `ok: true`). Reload the site.
+
+## Food safety limits
+No time limit is built in. An admin can set one for each kind of storage under Admin > Food safety limits, with the name of the authority who advised it.
+
+## Contribution score
+The full method is on the site under "How scores work". It is generated from `SCORE` and `BADGES` in `public/app.js`, so the page and the sums always match.
+- Volunteers (100): free deliveries completed 40, servings 20, reliability 20, reviews 20. Paid deliveries never count.
+- Donors (100): completed donations 30, servings 25, consistency over 8 weeks 15, accurate food information 15, reviews 15.
+- The leaderboard ranks by servings in completed handovers.
+
+Scores are not stored. Each completed handover writes one line to `activity`, and the rules allow that only together with the real step, once, after a second person confirms. Cloud Functions would need the paid plan, so the rules do this checking instead.
+
+## Files
+- `public/app.js` pages, forms, steps of a listing, score and badges
+- `public/store-demo.js` demo storage, `public/store-firebase.js` live storage
+- `firestore.rules` who can read and change what
+
+Each listing can have one optional photo, and each profile one logo or photo. The browser shrinks them and saves them in Firestore, so Firebase Storage (paid plan) is not needed.
+
+## Leaving and records
+- "Delete my account" removes the sign-in, profile, phone and address. Finished food records stay, with the names shown at the time. A suspended or admin account cannot delete itself.
+- Impact > Download records saves a CSV file. Donors, recipients and delivery people get their own records, admins get all.
+- Food that nobody has taken 30 minutes before the end gives an "ending soon" alert.
+
+## Limits
+- One listing goes to one person. For large amounts, post several smaller listings.
+- Alerts show while the site is open. There are no phone notifications.
+- Payments happen between people. The site only records them.
+- Two people who work together with two accounts can still confirm false handovers. Admin > Contribution check lists unusual ones, and an admin can leave them out.
+- The leaderboard reads up to 3,000 records per visit, and Firebase's free plan has a daily read limit. Watch the Usage page if many people visit.

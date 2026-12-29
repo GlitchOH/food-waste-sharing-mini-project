@@ -1,0 +1,322 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function user(id) { return get(/databases/$(db)/documents/users/$(id)).data; }
+    function me() { return user(uid()); }
+    function active() { return signedIn() && me().blocked == false; }
+    function isAdmin() { return signedIn() && exists(/databases/$(db)/documents/admins/$(uid())); }
+    function text(v, max) { return v is string && v.trim().size() > 0 && v.size() <= max; }
+    function now() { return request.time.toMillis(); }
+    function near(t) { return t is int && t <= now() + 300000 && t >= now() - 300000; }
+    function geoOk(d) {
+      return (d.lat == null && d.lng == null)
+        || (d.lat is number && d.lng is number && d.lat >= -90 && d.lat <= 90 && d.lng >= -180 && d.lng <= 180);
+    }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // Add an admin by hand in the Firebase console: admins/{user id}. Nobody can do it from the site.
+    match /admins/{id} {
+      allow get: if signedIn() && uid() == id;
+    }
+
+    // Food safety limits, set by an admin after taking advice. Minutes from cooking to pickup, 0 = no limit set.
+    match /settings/food {
+      allow get: if true;
+      allow write: if isAdmin() && request.resource.data.keys().hasOnly(['room', 'cold', 'hot', 'source', 'updated'])
+        && request.resource.data.room is int && request.resource.data.room >= 0 && request.resource.data.room <= 10080
+        && request.resource.data.cold is int && request.resource.data.cold >= 0 && request.resource.data.cold <= 10080
+        && request.resource.data.hot is int && request.resource.data.hot >= 0 && request.resource.data.hot <= 10080
+        && request.resource.data.source is string && request.resource.data.source.size() <= 300
+        && (request.resource.data.room + request.resource.data.cold + request.resource.data.hot == 0 || text(request.resource.data.source, 300))
+        && request.resource.data.updated is int;
+    }
+
+    // Profiles are private: only the person and admins can read them.
+    match /users/{id} {
+      function valid(u) {
+        return u.keys().hasOnly(['name', 'role', 'category', 'area', 'place', 'phone', 'lat', 'lng', 'blocked', 'created', 'seen', 'skipped'])
+          && text(u.name, 60) && text(u.area, 60) && text(u.phone, 20)
+          && ((u.role == 'donor' && u.category in ['restaurant', 'hotel', 'bakery', 'catering', 'hall', 'event', 'hostel', 'individual', 'ngo'] && text(u.place, 120))
+            || (u.role == 'recipient' && u.category in ['family', 'home', 'ngo'] && text(u.place, 120))
+            || (u.role == 'volunteer' && u.category in ['person', 'ngo', 'courier'] && u.place is string && u.place.size() <= 120))
+          && u.skipped is list && u.skipped.size() <= 200
+          && geoOk(u) && u.blocked is bool && u.created is int && u.seen is int;
+      }
+      allow get: if signedIn() && uid() == id;
+      allow read: if isAdmin();
+      allow create: if signedIn() && uid() == id && valid(request.resource.data) && request.resource.data.blocked == false;
+      allow update: if signedIn() && uid() == id && valid(request.resource.data) && resource.data.blocked == false
+        && changed().hasOnly(['name', 'area', 'place', 'phone', 'lat', 'lng', 'seen', 'skipped']);
+      allow update: if isAdmin() && request.resource.data.blocked is bool && changed().hasOnly(['blocked']);
+      // Leaving. A suspended account cannot delete itself and start again with a clean record.
+      allow delete: if signedIn() && uid() == id && resource.data.blocked == false && !isAdmin();
+    }
+
+    // An organisation asks to be verified; an admin decides. Details are private.
+    match /verifications/{id} {
+      allow get: if signedIn() && uid() == id;
+      allow read: if isAdmin();
+      allow create, update: if active() && uid() == id
+        && request.resource.data.keys().hasOnly(['name', 'category', 'contact', 'regNo', 'about', 'status', 'reason', 'created', 'decided'])
+        && request.resource.data.name == me().name && request.resource.data.category == me().category
+        && !(me().category in ['individual', 'family'])
+        && text(request.resource.data.contact, 60) && text(request.resource.data.regNo, 60) && text(request.resource.data.about, 300)
+        && request.resource.data.status == 'pending' && request.resource.data.reason == ''
+        && near(request.resource.data.created) && request.resource.data.decided == 0;
+      allow update: if isAdmin() && changed().hasOnly(['status', 'reason', 'decided'])
+        && request.resource.data.status in ['approved', 'rejected']
+        && request.resource.data.reason is string && request.resource.data.reason.size() <= 200 && near(request.resource.data.decided);
+      allow delete: if signedIn() && uid() == id && !existsAfter(/databases/$(db)/documents/users/$(id));
+    }
+    // The public badge. It counts only while the name still matches, so a renamed account loses it.
+    match /verified/{id} {
+      allow read: if active() || isAdmin();
+      allow create, update: if isAdmin() && request.resource.data.keys().hasOnly(['name', 'category', 'at'])
+        && text(request.resource.data.name, 60) && request.resource.data.category is string && request.resource.data.at is int;
+      allow delete: if isAdmin() || (signedIn() && uid() == id);
+    }
+
+    match /posts/{id} {
+      function next() { return request.resource.data; }
+      function was(states) { return resource.data.status in states; }
+      function live() { return resource.data.by > now(); }
+      function mineAsDonor() { return active() && resource.data.donorId == uid(); }
+      function mineAsVolunteer() { return active() && resource.data.volunteerId == uid(); }
+      // Every step adds exactly one line to the post's history, signed by the person doing it.
+      function logged(k) {
+        let n = resource.data.log.size();
+        return next().log.size() == n + 1 && n < 200 && next().log[0:n] == resource.data.log && eventOk(next().log[n], k);
+      }
+      function eventOk(e, k) {
+        return e.keys().hasOnly(['k', 'by', 'at', 't']) && e.k == k && e.by == uid() && near(e.at) && e.t is string && e.t.size() <= 200;
+      }
+      function limit(d) {
+        return exists(/databases/$(db)/documents/settings/food) ? get(/databases/$(db)/documents/settings/food).data[d.storage] : 0;
+      }
+      function withinLimit(d) { return limit(d) == 0 || d.by - d.cooked <= limit(d) * 60000; }
+      function foodOk(d) {
+        return text(d.food, 80) && d.qty is int && d.qty >= 1 && d.qty <= 5000 && d.type in ['veg', 'non']
+          && d.cooked is int && d.by is int && d.cooked <= now() + 300000 && d.by > now()
+          && d.by <= now() + 86700000 // listings stay up for 24 hours at most; a site limit, not a safety rule
+          && d.storage in ['room', 'cold', 'hot'] && text(d.allergens, 120) && text(d.prep, 120)
+          && d.hygienic == true && d.declared == true
+          && d.photo is bool && d.photo == existsAfter(/databases/$(db)/documents/posts/$(id)/media/photo);
+      }
+
+      // Food is always free: there is no field for a food price, and unknown fields are refused.
+      // Only paid delivery has a fee, in whole rupees, for transport. Same maximum as MAX_FEE in app.js.
+      function termsOk(d) {
+        return d.methods is list && d.methods.size() >= 1 && d.methods.size() <= 3 && d.methods.hasOnly(['free', 'paid', 'self'])
+          && ('paid' in d.methods
+            ? d.fee is int && d.fee >= 1 && d.fee <= 1000 && d.payer in ['donor', 'recipient']
+            : d.fee == 0 && d.payer == '' && d.maxKm == 0 && d.dnote == '')
+          && d.maxKm is int && d.maxKm >= 0 && d.maxKm <= 100 && d.dnote is string && d.dnote.size() <= 200;
+      }
+      function unassigned(d) { return d.volunteerId == '' && d.volunteer == '' && d.eta == 0; }
+      function unrequested(d) {
+        return d.method == '' && d.recipientId == '' && d.destArea == '' && d.destLat == null && d.destLng == null && d.charge == 0 && d.pay == '';
+      }
+      // The 1.5 km allows for rounded map points.
+      function inRange() {
+        return next().method != 'paid' || resource.data.maxKm == 0 || resource.data.lat == null
+          || (next().destLat != null && latlng.value(resource.data.lat, resource.data.lng).distance(latlng.value(next().destLat, next().destLng)) <= resource.data.maxKm * 1000 + 1500);
+      }
+      function destOk() {
+        return (next().destLat == null && next().destLng == null) || (next().destLat is number && next().destLng is number
+          && next().destLat >= -90 && next().destLat <= 90 && next().destLng >= -180 && next().destLng <= 180);
+      }
+      function line(name) { return existsAfter(/databases/$(db)/documents/activity/$(name)); }
+      // Checked first in every rule below, so the rules for other steps cost almost nothing (Firestore stops at 1000 expressions).
+      function step(k) { return next().log[next().log.size() - 1].k == k; }
+      function numbered(kind) { return line(kind + '-' + id + '-' + string(next().log.size())); }
+      function payClosed() { return next().pay == (resource.data.pay == 'pending' ? 'cancelled' : resource.data.pay); }
+
+      allow read: if active() || isAdmin();
+      allow create: if active() && me().role == 'donor'
+        && next().keys().hasOnly(['donorId', 'donor', 'category', 'area', 'lat', 'lng', 'food', 'qty', 'type', 'cooked', 'by', 'storage', 'allergens',
+          'prep', 'hygienic', 'declared', 'photo', 'created', 'status', 'volunteerId', 'volunteer', 'eta', 'rev', 'log',
+          'methods', 'fee', 'payer', 'maxKm', 'dnote', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'confirmed'])
+        && next().confirmed == false && next().donorId == uid() && next().donor == me().name && next().category == me().category && next().area == me().area
+        && geoOk(next()) && foodOk(next()) && withinLimit(next()) && termsOk(next()) && near(next().created)
+        && next().status == 'open' && unassigned(next()) && unrequested(next()) && next().rev == 0
+        && next().log.size() == 1 && eventOk(next().log[0], 'post')
+        && getAfter(/databases/$(db)/documents/posts/$(id)/private/contact).data.phone is string;
+
+      // Donor: edit. The collection methods and fee are fixed once someone has asked for the food.
+      allow update: if step('edit') && was(['open', 'requested', 'reserved', 'claimed', 'onway']) && next().status == resource.data.status && mineAsDonor() && live()
+        && changed().hasOnly(['food', 'qty', 'type', 'cooked', 'by', 'storage', 'allergens', 'prep', 'photo', 'rev', 'log', 'methods', 'fee', 'payer', 'maxKm', 'dnote'])
+        && logged('edit') && next().rev == resource.data.rev + 1 && foodOk(next())
+        && (!changed().hasAny(['cooked', 'by', 'storage']) || withinLimit(next()))
+        && (!changed().hasAny(['methods', 'fee', 'payer', 'maxKm', 'dnote']) || (was(['open']) && termsOk(next())));
+      // Donor: cancel, or confirm the food was handed over.
+      allow update: if step('cancel') && next().status == 'cancelled' && was(['open', 'requested', 'reserved', 'claimed', 'onway']) && mineAsDonor()
+        && changed().hasOnly(['status', 'pay', 'log']) && payClosed() && logged('cancel');
+      allow update: if (step('handover') || step('pickup')) && next().status == 'collected' && was(['reserved', 'claimed', 'onway']) && live() && changed().hasOnly(['status', 'confirmed', 'log'])
+        && ((mineAsDonor() && logged('handover') && next().confirmed == true && (!was(['reserved']) || line('done-' + id))) || (was(['claimed', 'onway']) && mineAsVolunteer() && logged('pickup') && next().confirmed == false));
+      // A second person confirms what the delivery person recorded: the donor (handed over) or the recipient (received).
+      allow update: if (step('handover') || step('received')) && was(['collected', 'delivered']) && next().confirmed == true && changed().hasOnly(['confirmed', 'log'])
+        && ((!resource.data.confirmed && mineAsDonor() && logged('handover'))
+          || (was(['delivered']) && active() && resource.data.recipientId == uid() && logged('received')))
+        && (was(['collected']) || line('done-' + id));
+
+      // Recipient: ask for delivery, or reserve for self pickup. The charge must be exactly the donor's listed fee, or zero.
+      allow update: if (step('request') || step('reserve')) && was(['open']) && next().status in ['requested', 'reserved'] && active() && me().role == 'recipient' && live()
+        && changed().hasOnly(['status', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'log'])
+        && next().recipientId == uid() && next().method in resource.data.methods && next().destArea == me().area && destOk()
+        && next().charge == (next().method == 'paid' ? resource.data.fee : 0) && next().pay == (next().method == 'paid' ? 'pending' : '')
+        && (next().method == 'self' ? next().status == 'reserved' && logged('reserve') : next().status == 'requested' && logged('request') && inRange())
+        && user(resource.data.donorId).blocked == false
+        && getAfter(/databases/$(db)/documents/posts/$(id)/private/dest).data.uid == uid();
+      // Recipient takes the request back, or an admin does when suspending the recipient.
+      allow update: if step('unrequest') && next().status == 'open' && was(['requested', 'reserved', 'claimed', 'onway']) && resource.data.recipientId != ''
+        && ((active() && resource.data.recipientId == uid()) || isAdmin())
+        && changed().hasOnly(['status', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'volunteerId', 'volunteer', 'eta', 'log'])
+        && unrequested(next()) && unassigned(next()) && logged('unrequest');
+
+      // Delivery person: accept a request, or accept food directly when the donor offers free delivery.
+      // The status check makes a second acceptance fail. Paid deliveries are only for registered delivery persons.
+      allow update: if step('claim') && next().status == 'claimed' && was(['open', 'requested']) && active() && me().role == 'volunteer' && live()
+        && changed().hasOnly(['status', 'volunteerId', 'volunteer', 'eta', 'method', 'log'])
+        && next().volunteerId == uid() && next().volunteer == me().name && next().eta == 0
+        && (was(['open']) ? 'free' in resource.data.methods && next().method == 'free'
+          : next().method == resource.data.method && (resource.data.method == 'free' || me().category == 'courier'))
+        && user(resource.data.donorId).blocked == false && logged('claim') && numbered('accept');
+      // Delivery person: arrival time, on the way, delivered.
+      allow update: if step('eta') && was(['claimed', 'onway']) && next().status == resource.data.status && mineAsVolunteer() && live() && changed().hasOnly(['eta', 'log'])
+        && next().eta is int && next().eta >= now() - 300000 && next().eta <= resource.data.by && logged('eta');
+      allow update: if step('onway') && was(['claimed']) && next().status == 'onway' && mineAsVolunteer() && live() && changed().hasOnly(['status', 'log']) && logged('onway');
+      allow update: if step('deliver') && was(['collected']) && next().status == 'delivered' && mineAsVolunteer() && changed().hasOnly(['status', 'log']) && logged('deliver')
+        && (!resource.data.confirmed || line('done-' + id));
+      // Delivery person gives the job back, or an admin frees it when suspending them. The recipient's request stays.
+      allow update: if step('release') && was(['claimed', 'onway']) && next().status == (resource.data.recipientId == '' ? 'open' : 'requested') && (mineAsVolunteer() || isAdmin())
+        && changed().hasOnly(['status', 'volunteerId', 'volunteer', 'eta', 'method', 'log'])
+        && unassigned(next()) && next().method == (resource.data.recipientId == '' ? '' : resource.data.method) && logged('release')
+        && (isAdmin() || numbered('cancel'));
+      // Payment: only the person who is paid can record it, after pickup. An admin can close a disputed one.
+      allow update: if (step('paid') || step('paycancel')) && was(['collected', 'delivered']) && resource.data.pay == 'pending' && changed().hasOnly(['pay', 'log'])
+        && ((next().pay == 'paid' && mineAsVolunteer() && logged('paid')) || (next().pay == 'cancelled' && isAdmin() && logged('paycancel')));
+      // Admin: remove a bad post.
+      allow update: if step('remove') && next().status == 'removed' && !was(['removed']) && isAdmin() && changed().hasOnly(['status', 'pay', 'log']) && payClosed() && logged('remove');
+
+      // Optional small photo.
+      match /media/photo {
+        function after() { return getAfter(/databases/$(db)/documents/posts/$(id)).data; }
+        allow get: if (active() && get(/databases/$(db)/documents/posts/$(id)).data.status != 'removed') || isAdmin();
+        allow create, update: if active() && request.resource.data.keys().hasOnly(['data'])
+          && request.resource.data.data is string && request.resource.data.data.size() <= 150000
+          && request.resource.data.data.matches('data:image/jpeg;base64,.*')
+          && after().donorId == uid() && after().photo == true && after().status in ['open', 'requested', 'reserved', 'claimed', 'onway'];
+        allow delete: if active() && after().donorId == uid() && after().photo == false;
+      }
+
+      // The donor's phone and address: only the donor, admins, the delivery person while they hold the job,
+      // and the recipient while a self pickup is reserved.
+      match /private/contact {
+        function post() { return get(/databases/$(db)/documents/posts/$(id)).data; }
+        allow get: if isAdmin() || (active() && (post().donorId == uid()
+          || (post().volunteerId == uid() && post().status in ['claimed', 'onway', 'collected'])
+          || (post().recipientId == uid() && post().status == 'reserved')));
+        allow create: if active() && request.resource.data.keys().hasOnly(['phone', 'place'])
+          && text(request.resource.data.phone, 20) && text(request.resource.data.place, 120)
+          && !exists(/databases/$(db)/documents/posts/$(id))
+          && getAfter(/databases/$(db)/documents/posts/$(id)).data.donorId == uid();
+        // A donor who leaves the site removes their phone and address from finished listings.
+        allow delete: if active() && post().donorId == uid() && (!(post().status in ['open', 'requested', 'reserved', 'claimed', 'onway']) || post().by <= now());
+      }
+      // The recipient's name, phone and address: only the recipient, admins, the delivery person while they hold the job,
+      // and, for self pickup, the donor (name and phone only; no address is stored then).
+      match /private/dest {
+        function post() { return get(/databases/$(db)/documents/posts/$(id)).data; }
+        function later() { return getAfter(/databases/$(db)/documents/posts/$(id)).data; }
+        allow get: if isAdmin() || (active() && (resource.data.uid == uid()
+          || (post().volunteerId == uid() && post().status in ['claimed', 'onway', 'collected'])
+          || (post().donorId == uid() && post().status == 'reserved')));
+        allow create, update: if active() && request.resource.data.keys().hasOnly(['uid', 'name', 'phone', 'place'])
+          && request.resource.data.uid == uid() && request.resource.data.name == me().name && text(request.resource.data.phone, 20)
+          && post().status == 'open' && later().recipientId == uid()
+          && (later().method == 'self' ? request.resource.data.place == '' : text(request.resource.data.place, 120));
+        allow delete: if signedIn() && (resource == null || resource.data.uid == uid() || isAdmin());
+      }
+    }
+
+    // Public profiles of donors and delivery people. Recipients never have one. No phone, address or email here.
+    match /profiles/{id} {
+      function open(p) { return p.visible == true && p.off == false; }
+      function valid(p) {
+        let u = getAfter(/databases/$(db)/documents/users/$(id)).data;
+        return p.keys().hasOnly(['name', 'role', 'category', 'area', 'about', 'visible', 'verified', 'off', 'since', 'avatar'])
+          && p.role in ['donor', 'volunteer'] && p.name == u.name && p.role == u.role && p.category == u.category && p.area == u.area && p.since == u.created
+          && p.about is string && p.about.size() <= 400 && p.visible is bool && p.avatar is int && p.avatar >= 0;
+      }
+      allow read: if open(resource.data) || (signedIn() && uid() == id) || isAdmin();
+      allow create: if signedIn() && uid() == id && valid(request.resource.data) && request.resource.data.verified == false && request.resource.data.off == false;
+      allow update: if active() && uid() == id && valid(request.resource.data)
+        && changed().hasOnly(['name', 'area', 'about', 'visible', 'verified', 'avatar'])
+        && request.resource.data.verified == (request.resource.data.name == resource.data.name && resource.data.verified);
+      allow update: if isAdmin() && changed().hasOnly(['verified', 'off']) && request.resource.data.verified is bool && request.resource.data.off is bool;
+      allow delete: if signedIn() && uid() == id && !existsAfter(/databases/$(db)/documents/users/$(id));
+    }
+    match /avatars/{id} {
+      function owner() { return get(/databases/$(db)/documents/profiles/$(id)).data; }
+      allow get: if (owner().visible && !owner().off) || (signedIn() && uid() == id) || isAdmin();
+      allow create, update: if active() && uid() == id && request.resource.data.keys().hasOnly(['data']) && request.resource.data.data is string
+        && request.resource.data.data.size() <= 50000 && request.resource.data.data.matches('data:image/jpeg;base64,.*');
+      allow delete: if signedIn() && uid() == id;
+    }
+
+    // The contribution ledger. Every score, badge and ranking is worked out from it, never stored.
+    // A line can be written only together with the real step on the listing, once, and never changed by users.
+    match /activity/{id} {
+      function a() { return request.resource.data; }
+      function before() { return get(/databases/$(db)/documents/posts/$(a().post)).data; }
+      function after() { return getAfter(/databases/$(db)/documents/posts/$(a().post)).data; }
+      function lineId() { return a().kind + '-' + a().post + '-' + string(after().log.size()); }
+      allow read: if true;
+      allow create: if active() && a().keys().hasOnly(['kind', 'post', 'donorId', 'volunteerId', 'method', 'qty', 'food', 'made', 'at', 'void'])
+        && a().void == false && near(a().at) && a().donorId == after().donorId && a().qty == after().qty && a().food == after().food && a().made == after().created
+        && ((a().kind == 'offer' && id == 'offer-' + a().post && !exists(/databases/$(db)/documents/posts/$(a().post)) && a().donorId == uid() && a().volunteerId == '' && a().method == '')
+          || (a().kind == 'accept' && id == lineId() && before().status in ['open', 'requested'] && after().status == 'claimed' && after().volunteerId == uid()
+            && a().volunteerId == uid() && a().method == after().method)
+          || (a().kind == 'cancel' && id == lineId() && before().status in ['claimed', 'onway'] && before().volunteerId == uid() && after().volunteerId == ''
+            && a().volunteerId == uid() && a().method == before().method)
+          || (a().kind == 'done' && id == 'done-' + a().post && after().confirmed == true
+            && (after().status == 'delivered' || (after().status == 'collected' && after().method == 'self'))
+            && uid() in [after().donorId, after().volunteerId, after().recipientId] && a().volunteerId == after().volunteerId && a().method == after().method));
+      // An admin can leave a suspicious line out of all counts, or put it back.
+      allow update: if isAdmin() && changed().hasOnly(['void']) && a().void is bool;
+    }
+
+    // One review per person, per transaction, per account reviewed. The document name makes a second one impossible.
+    match /ratings/{id} {
+      function q() { return request.resource.data; }
+      function deal() { return get(/databases/$(db)/documents/posts/$(q().post)).data; }
+      allow read: if resource.data.hidden == false || (signedIn() && resource.data.by == uid()) || isAdmin();
+      allow create: if active() && q().keys().hasOnly(['post', 'by', 'byRole', 'to', 'as', 'stars', 'text', 'method', 'at', 'hidden'])
+        && id == q().post + '_' + uid() + '_' + q().to && q().by == uid() && q().to != uid() && q().to != ''
+        && deal().confirmed == true && (deal().status == 'delivered' || (deal().status == 'collected' && deal().method == 'self'))
+        && uid() in [deal().donorId, deal().volunteerId, deal().recipientId] && q().byRole == me().role
+        && ((q().as == 'volunteer' && q().to == deal().volunteerId && q().stars.size() == 4)
+          || (q().as == 'donor' && q().to == deal().donorId && deal().category == 'individual' && q().stars.size() == 4)
+          || (q().as == 'org' && q().to == deal().donorId && deal().category != 'individual' && q().stars.size() == 5))
+        && q().stars is list && q().stars.hasOnly([1, 2, 3, 4, 5]) && q().text is string && q().text.size() <= 300
+        && q().method == deal().method && near(q().at) && q().hidden == false;
+      allow update: if isAdmin() && changed().hasOnly(['hidden']) && q().hidden is bool;
+    }
+
+    // Problems reported by someone who took part in a listing, or by anyone signed in about a review.
+    match /reports/{id} {
+      allow read: if isAdmin() || (signedIn() && resource.data.by == uid());
+      allow create: if active() && request.resource.data.keys().hasOnly(['post', 'food', 'by', 'name', 'text', 'status', 'note', 'created', 'closed', 'rating'])
+        && request.resource.data.by == uid() && request.resource.data.name == me().name && text(request.resource.data.food, 80) && text(request.resource.data.text, 500)
+        && request.resource.data.status == 'open' && request.resource.data.note == '' && request.resource.data.closed == 0 && near(request.resource.data.created)
+        && ((request.resource.data.rating != '' && exists(/databases/$(db)/documents/ratings/$(request.resource.data.rating)))
+          || (request.resource.data.rating == '' && uid() in [get(/databases/$(db)/documents/posts/$(request.resource.data.post)).data.donorId,
+          get(/databases/$(db)/documents/posts/$(request.resource.data.post)).data.volunteerId,
+          get(/databases/$(db)/documents/posts/$(request.resource.data.post)).data.recipientId]));
+      allow update: if isAdmin() && changed().hasOnly(['status', 'note', 'closed']) && request.resource.data.status == 'closed'
+        && text(request.resource.data.note, 300) && near(request.resource.data.closed);
+    }
+  }
+}
