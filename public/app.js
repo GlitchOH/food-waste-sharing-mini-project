@@ -104,12 +104,16 @@ function changes(p, a) {
 }
 // Redraw only when something changed, and keep what someone is typing in a list.
 const drawn = {};
+let armed = null; // the "Tap again" button that was tapped once. It is remembered if the list is redrawn before the second tap.
+const tapKey = b => JSON.stringify({ ...b.dataset, sure: '' });
+function arm(b) { const t = b.textContent, q = b.dataset.sure; b.textContent = q; delete b.dataset.sure; setTimeout(() => { b.textContent = t; b.dataset.sure = q; }, armed.until - Date.now()); }
 function draw(id, html) {
   if (drawn[id] === html) return; const box = $(id), keep = {}, shown = [...box.querySelectorAll('details[open]')].map(e => e.id), act = document.activeElement?.id;
   box.querySelectorAll('.keep').forEach(e => { if (e.value !== e.dataset.was) keep[e.id] = e.value; });
   box.innerHTML = drawn[id] = html;
   for (const [k, v] of Object.entries(keep)) if ($(k)) $(k).value = v;
   for (const k of shown) if ($(k)) $(k).open = true;
+  if (armed && armed.until > Date.now()) { const b = [...box.querySelectorAll('button[data-sure]')].find(b => tapKey(b) === armed.key); if (b) arm(b); }
   if (act && act !== document.activeElement?.id && box.contains($(act))) $(act).focus();
 }
 
@@ -153,9 +157,10 @@ function part(p) {
 }
 function notices() {
   if (!posts || !me || me.needsProfile || me.blocked) return [];
-  const out = [], add = (key, at, text) => out.push({ key, at, text });
+  let about = ''; const out = [], add = (key, at, text) => out.push({ key, at, text, about }); // about: the listing, or the page, that an alert is for
+  const packs = new Map(); for (const p of posts) if (state(p) === 'open') { const k = p.donorId + p.created; packs.set(k, [...(packs.get(k) || []), p.id]); }
   for (const p of posts) {
-    const f = p.food, said = {}, [as, log] = part(p), s = state(p), eta = p.eta ? `${p.volunteer} will arrive about ${when(p.eta)} for ${f}.` : '', way = p.volunteer ? `${p.volunteer} is on the way for ${f}.` : '', stop = 'Do not go to collect it.';
+    about = p.id; const f = p.food, said = {}, [as, log] = part(p), s = state(p), eta = p.eta ? `${p.volunteer} will arrive about ${when(p.eta)} for ${f}.` : '', way = p.volunteer ? `${p.volunteer} is on the way for ${f}.` : '', stop = 'Do not go to collect it.';
     for (const e of log) if (e.by !== me.uid) {
       const t = {
         donor: { request: `Delivery of ${f} was requested for ${e.t}.`, reserve: `${f} was reserved for ${p.price ? 'pickup at ' + rs(p.price) : 'self pickup'}.`, unrequest: `The request for ${f} was cancelled.${s === 'open' ? ' It is available again.' : ''}`, claim: `${e.t} accepted ${f}.`, eta, onway: way, received: `The recipient confirmed that ${f} arrived.`, release: `${e.t} cancelled the pickup of ${f}.${s === 'open' ? ' It is available again.' : ''}`, pickup: `${p.volunteer} picked up ${f}.${p.confirmed ? '' : ' Please confirm the handover.'}`, deliver: `${p.volunteer} delivered ${f}.`, paid: p.payer === 'donor' ? `Your ${rs(p.charge)} payment for ${f} was recorded.` : '', remove: `An admin removed your listing ${f}.` },
@@ -171,12 +176,13 @@ function notices() {
     if (due && donorOf(p, me)) add(p.id + 'last', soon, `Nobody has taken ${f} yet, and 30 minutes are left. Share it, or give more time if the food is still safe.`);
     if (now || (km(me, p) ?? 0) > NEAR_KM) continue;
     if (due && soon > me.created && !me.skipped.includes(p.id) && (s === 'open' ? me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')) : MOVES.claim.ok(p, me))) add(p.id + 'last', soon, `Ending soon: ${f}, ${p.qty} servings in ${p.area}. Nobody has taken it yet.`);
-    if (s === 'open' && p.created > me.created && (me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')))) add(p.id + 'new', p.created, `New ${p.price ? 'low-price ' : ''}food: ${f}, ${p.qty} servings in ${p.area}${p.price ? ', ' + rs(p.price) + ' in all' : ''}.`);
+    const same = packs.get(p.donorId + p.created) || [];
+    if (s === 'open' && same[0] === p.id && p.created > me.created && (me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')))) add(p.donorId + p.created + 'new', p.created, `New ${p.price ? 'low-price ' : ''}food: ${f}, ${same.length > 1 ? same.length + ' packs of ' : ''}${p.qty} servings in ${p.area}${p.price ? ', ' + rs(p.price) + (same.length > 1 ? ' a pack' : ' in all') : ''}.`);
     if (s === 'requested' && MOVES.claim.ok(p, me) && !me.skipped.includes(p.id)) { const at = p.log.findLast(e => e.k === 'request')?.at || 0; if (at > me.created) add(p.id + 'ask' + at, at, `New ${p.method} delivery request${p.charge ? ' for ' + rs(p.charge) : ''}: ${f}, ${p.area} to ${p.destArea}.`); }
   }
-  if (request?.decided && request.status !== 'pending') add('ver' + request.decided, request.decided, request.status === 'approved' ? 'Your account is verified.' : `Your verification request was not approved.${request.reason ? ' ' + request.reason : ''}`);
-  for (const x of reports) if (x.by === me.uid && x.status === 'closed') add('rep' + x.id, x.closed, `An admin answered your report about ${x.food}: ${x.note}`);
-  if (me.admin) { for (const q of requests) if (q.status === 'pending') add('req' + q.uid + q.created, q.created, `${q.name} asked to be verified.`); for (const x of reports) if (x.status === 'open') add('new' + x.id, x.created, `${x.name} reported a problem with ${x.food}.`); }
+  about = '#account'; if (request?.decided && request.status !== 'pending') add('ver' + request.decided, request.decided, request.status === 'approved' ? 'Your account is verified.' : `Your verification request was not approved.${request.reason ? ' ' + request.reason : ''}`);
+  about = ''; for (const x of reports) if (x.by === me.uid && x.status === 'closed') add('rep' + x.id, x.closed, `An admin answered your report about ${x.food}: ${x.note}`);
+  about = '#admin'; if (me.admin) { for (const q of requests) if (q.status === 'pending') add('req' + q.uid + q.created, q.created, `${q.name} asked to be verified.`); for (const x of reports) if (x.status === 'open') add('new' + x.id, x.created, `${x.name} reported a problem with ${x.food}.`); }
   return out.sort((a, b) => b.at - a.at).slice(0, 50);
 }
 const unread = () => notices().filter(n => n.at > me.seen).length;
@@ -238,7 +244,7 @@ function render() {
   if ($('pricing').hidden === SELLERS.includes(me.category)) showPaid(); $('gplace').textContent = me.place; $('nogeo').hidden = me.lat != null; drawVerify(); announce(); drawNav();
   if (!posts) { for (const i of ['posts', 'open', 'aposts', 'alerts']) draw(i, empty(me.blocked ? 'Not available while the account is suspended.' : 'Loading…')); return; }
   if (view === 'give') drawGive(); else if (view === 'collect') drawCollect(); else if (view === 'impact') drawImpact(); else if (view === 'admin' && me.admin) drawAdmin();
-  if (view === 'alerts') draw('alerts', notices().map(n => `<article class="item ${n.at > readUpTo ? 'unread' : ''}"><div class="top"><p>${esc(n.text)}</p><span>${when(n.at)}</span></div></article>`).join('') || empty('No alerts yet. Changes to your food and pickups will show here.'));
+  if (view === 'alerts') draw('alerts', notices().map(n => `<article class="item ${n.at > readUpTo ? 'unread' : ''}"><div class="top"><p>${esc(n.text)}</p><span>${when(n.at)}</span></div>${n.about ? `<div><button class="link" data-show="${esc(n.about)}" aria-label="Open: ${esc(n.text)}">Open</button></div>` : ''}</article>`).join('') || empty('No alerts yet. Changes to your food and pickups will show here.'));
 }
 // Long lists show the first part, with a button for the rest.
 const PART = 20, shownParts = {};
@@ -296,18 +302,19 @@ function choice(p) {
 }
 /* contribution: everything below is worked out from the ledger and reviews each time, never stored */
 const WEEK = 7 * DAY, sumQty = a => a.reduce((n, x) => n + Number(x.qty), 0), valid = (a, kind) => a.filter(x => x.kind === kind && !x.void);
+const times = a => new Set(a.map(x => x.donorId + x.made)).size; // packs posted together count once
 const mean = (list, i) => list.length ? list.reduce((n, x) => n + Number(x.stars.at(i)), 0) / list.length : 0;
 const weeks = done => new Set(done.map(x => Math.floor((Date.now() - x.at) / WEEK)).filter(w => w < 8)).size;
 const upTo = (n, full) => Math.min(1, n / full);
 // Each part of the score: name, most points, how it is worked out, and the same thing as a sum.
 const SCORE = {
   volunteer: [
-    ['Completed deliveries', 40, '0.8 points for each free delivery, up to 50 deliveries.', c => upTo(c.done.length, 50)],
+    ['Completed deliveries', 40, '0.8 points for each free delivery, up to 50 deliveries. Packs posted together count as one.', c => upTo(times(c.done), 50)],
     ['Servings delivered', 20, '2 points for every 100 servings in free deliveries, up to 1,000.', c => upTo(sumQty(c.done), 1000)],
     ['Reliability', 20, 'Completed free deliveries as a share of completed and cancelled ones. Each delivery the volunteer cancels lowers it.', c => c.done.length / (c.done.length + c.cancels.length || 1)],
     ['Reviews', 20, 'Average overall stars on free deliveries. Fewer than 5 reviews count in part.', c => mean(c.ratings, -1) / 5 * upTo(c.ratings.length, 5)]],
   donor: [
-    ['Completed donations', 30, '0.6 points for each completed donation, up to 50 donations.', c => upTo(c.done.length, 50)],
+    ['Completed donations', 30, '0.6 points for each completed donation, up to 50 donations. Packs posted together count as one.', c => upTo(times(c.done), 50)],
     ['Servings donated', 25, '2.5 points for every 100 servings in completed donations, up to 1,000.', c => upTo(sumQty(c.done), 1000)],
     ['Consistency', 15, 'Weeks with a completed donation, out of the last 8 weeks.', c => weeks(c.done) / 8],
     ['Accurate food information', 15, 'Average stars for accuracy of food information. Fewer than 5 reviews count in part.', c => mean(c.ratings, c.org ? 3 : 1) / 5 * upTo(c.ratings.length, 5)],
@@ -315,9 +322,9 @@ const SCORE = {
 };
 const share = c => c.done.length + c.cancels.length ? c.done.length / (c.done.length + c.cancels.length) : 0;
 const BADGES = {
-  volunteer: [['First Delivery', '1 free delivery', c => c.done.length >= 1], ['10 Successful Deliveries', '10 free deliveries', c => c.done.length >= 10], ['50 Successful Deliveries', '50 free deliveries', c => c.done.length >= 50], ['1000 Meals Delivered', '1,000 servings in free deliveries', c => sumQty(c.done) >= 1000], ['Reliable Volunteer', 'At least 10 free deliveries, with 95% or more completed', c => c.done.length >= 10 && share(c) >= .95]],
-  donor: [['First Donation', '1 completed donation', c => c.done.length >= 1], ['100 Meals Donated', '100 servings', c => sumQty(c.done) >= 100], ['500 Meals Donated', '500 servings', c => sumQty(c.done) >= 500], ['1000 Meals Donated', '1,000 servings', c => sumQty(c.done) >= 1000], ['Community Food Champion', '50 completed donations and an average of 4.5 stars or more from at least 5 reviews', c => c.done.length >= 50 && c.ratings.length >= 5 && mean(c.ratings, -1) >= 4.5],
-    ['Verified Organisation', 'Organisation approved by an admin', c => c.org && c.verified], ['Consistent Donor', 'Organisation with completed donations in 6 of the last 8 weeks', c => c.org && weeks(c.done) >= 6], ['Community Partner', 'Verified organisation with 25 completed donations', c => c.org && c.verified && c.done.length >= 25]]
+  volunteer: [['First Delivery', '1 free delivery', c => times(c.done) >= 1], ['10 Successful Deliveries', '10 free deliveries', c => times(c.done) >= 10], ['50 Successful Deliveries', '50 free deliveries', c => times(c.done) >= 50], ['1000 Meals Delivered', '1,000 servings in free deliveries', c => sumQty(c.done) >= 1000], ['Reliable Volunteer', 'At least 10 free deliveries, with 95% or more completed', c => times(c.done) >= 10 && share(c) >= .95]],
+  donor: [['First Donation', '1 completed donation', c => times(c.done) >= 1], ['100 Meals Donated', '100 servings', c => sumQty(c.done) >= 100], ['500 Meals Donated', '500 servings', c => sumQty(c.done) >= 500], ['1000 Meals Donated', '1,000 servings', c => sumQty(c.done) >= 1000], ['Community Food Champion', '50 completed donations and an average of 4.5 stars or more from at least 5 reviews', c => times(c.done) >= 50 && c.ratings.length >= 5 && mean(c.ratings, -1) >= 4.5],
+    ['Verified Organisation', 'Organisation approved by an admin', c => c.org && c.verified], ['Consistent Donor', 'Organisation with completed donations in 6 of the last 8 weeks', c => c.org && weeks(c.done) >= 6], ['Community Partner', 'Verified organisation with 25 completed donations', c => c.org && c.verified && times(c.done) >= 25]]
 };
 // Paid deliveries are left out of a volunteer's score, badges and ranking, and low-price sales out of a donor's.
 const contribution = (p, given, carried, ratings) => p.role === 'donor' ? { done: valid(given, 'done').filter(x => x.method !== 'buy'), cancels: [], ratings: ratings.filter(x => x.method !== 'buy'), org: isOrg(p.category), verified: p.verified }
@@ -334,15 +341,17 @@ function watchPublic() {
   const got = d => { if (pubKey === key) { Object.assign(pub, d); drawPublic(); if (view === 'admin') drawCheck(); } }, bad = e => toast(e.message);
   const stop = key === 'all' ? store.watchLeaders(got, bad) : store.watchProfile(pid, got, bad); if (pubKey === key) pubStop = stop; else stop();
 }
+$('print').onclick = () => print();
 function drawPublic() { if (view === 'leaders') drawBoard(); if (view === 'profile') drawProfile(); }
 function drawProfile() {
+  $('record').hidden = !(pub.profile && me && pid === me.uid); $('recnote').textContent = `Contribution record printed from Baakki on ${new Date().toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' })}. Counted from handovers that a second person confirmed on the site. It is not an official certificate.`;
   const { profile: p, given, carried, ratings } = pub;
   if (p === null) return draw('prof', empty('This profile is private, or it does not exist.'));
   if (!p || !given || !carried || !ratings) return draw('prof', empty('Loading…'));
   const c = contribution(p, given, carried, ratings), donor = p.role === 'donor', done = (donor ? c.done : valid(carried, 'done')).sort((a, b) => b.at - a.at), paid = done.filter(x => x.method === 'paid').length;
   const parts = SCORE[p.role].map(([n, max, how, of]) => [n, max, of(c) * max]), total = Math.round(parts.reduce((n, x) => n + x[2], 0)), got = BADGES[p.role].filter(b => b[2](c)), all = ratings.sort((a, b) => b.at - a.at), org = donor ? (c.org ? 'org' : 'donor') : 'volunteer';
-  const facts = donor ? [['Food listings offered', valid(given, 'offer').filter(x => x.method !== 'buy').length], ['Successfully completed donations', done.length], ['Servings donated', sumQty(done)], ...(SELLERS.includes(p.category) ? [['Low-price sales, not in the score', valid(given, 'done').length - done.length]] : [])]
-    : [['Delivery requests accepted', valid(carried, 'accept').length], ['Successful free deliveries', c.done.length], ['Servings delivered free', sumQty(c.done)], ['Paid deliveries, not in the score', paid], ['Cancelled deliveries', valid(carried, 'cancel').length], ['Completion rate', done.length + valid(carried, 'cancel').length ? Math.round(done.length / (done.length + valid(carried, 'cancel').length) * 100) + '%' : 'No deliveries yet']];
+  const facts = donor ? [['Food listings offered', valid(given, 'offer').filter(x => x.method !== 'buy').length], ['Successfully completed donations', times(done)], ['Servings donated', sumQty(done)], ...(SELLERS.includes(p.category) ? [['Low-price sales, not in the score', valid(given, 'done').length - done.length]] : [])]
+    : [['Delivery requests accepted', valid(carried, 'accept').length], ['Successful free deliveries', times(c.done)], ['Servings delivered free', sumQty(c.done)], ['Paid deliveries, not in the score', paid], ['Cancelled deliveries', valid(carried, 'cancel').length], ['Completion rate', done.length + valid(carried, 'cancel').length ? Math.round(done.length / (done.length + valid(carried, 'cancel').length) * 100) + '%' : 'No deliveries yet']];
   draw('prof', `<div class="phead">${avatar(pid, p)}<div><h2 role="heading" aria-level="1">${esc(p.name)}</h2><p>${p.verified ? '<span class="tag yes">Verified</span>' : '<span class="tag">Not verified</span>'} ${esc(CATS[p.role]?.[p.category] || '')}, ${esc(p.area)}</p><p>${all.length ? `${stars(mean(all, -1))} from ${all.length} ${all.length === 1 ? 'review' : 'reviews'}` : 'No reviews yet'}. Member since ${new Date(p.since).toLocaleDateString([], { month: 'long', year: 'numeric' })}.</p>${p.about ? `<p>${esc(p.about)}</p>` : ''}${pid === me?.uid && !p.visible ? '<p><strong>Only you and admins can see this page.</strong> Change this in <a href="#account">Account</a>.</p>' : ''}</div></div>
 <div class="two"><div><h3>Contribution</h3><dl>${rows2(facts)}</dl><div class="badges">${got.map(b => `<span title="${esc(b[1])}">${b[0]}</span>`).join('')}</div></div>
 <div><h3>Contribution score: ${total} of 100</h3>${parts.map(([n, max, v]) => `<div class="part"><span>${n}</span><span>${v.toFixed(v % 1 ? 1 : 0)} of ${max}</span><i style="--w:${v / max * 100}%"></i></div>`).join('')}<p><small><a href="#scores">How this is worked out</a></small></p></div></div>
@@ -355,7 +364,7 @@ function drawBoard() {
   const areas = [...new Map(profiles.map(p => [p.area.trim().toLowerCase(), p.area.trim()])).entries()].sort(), days = +$('lp').value, from = days ? Date.now() - days * DAY : 0, was = $('la').value;
   draw('la', '<option value="">All locations</option>' + areas.map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('')); $('la').value = areas.some(a => a[0] === was) ? was : '';
   const done = valid(activity, 'done').filter(x => x.at >= from && x.method !== 'buy'), list = profiles.filter(BOARDS[$('lb').value][1]).filter(p => !$('la').value || p.area.trim().toLowerCase() === $('la').value)
-    .map(p => { const a = done.filter(x => p.role === 'donor' ? x.donorId === p.id : x.volunteerId === p.id && x.method !== 'paid'); return { p, n: a.length, q: sumQty(a) }; }).filter(x => x.n).sort((a, b) => b.q - a.q || b.n - a.n || a.p.name.localeCompare(b.p.name)).slice(0, 50);
+    .map(p => { const a = done.filter(x => p.role === 'donor' ? x.donorId === p.id : x.volunteerId === p.id && x.method !== 'paid'); return { p, n: times(a), q: sumQty(a) }; }).filter(x => x.n).sort((a, b) => b.q - a.q || b.n - a.n || a.p.name.localeCompare(b.p.name)).slice(0, 50);
   draw('board', list.map(({ p, n, q }) => `<div class="rank"><span class="num">${list.findIndex(x => x.q === q && x.n === n) + 1}</span><div><a href="#p-${esc(p.id)}">${esc(p.name)}</a> ${p.verified ? '<span class="tag yes">Verified</span>' : '<span class="tag">Not verified</span>'}<br><small>${esc(CATS[p.role]?.[p.category] || '')}, ${esc(p.area)}</small></div><div><strong>${q} servings</strong><br><small>${n} ${p.role === 'donor' ? (n === 1 ? 'donation' : 'donations') : n === 1 ? 'delivery' : 'deliveries'}</small></div></div>`).join('') + (activity.length >= 3000 ? '<p><small>Counted from the latest 3,000 records.</small></p>' : '') || empty('No completed handovers for this choice yet. People with a private profile are not listed.'));
 }
 function drawCheck() {
@@ -395,6 +404,7 @@ function drawImpact() {
   $('counted').textContent = older === 'busy' ? 'Counting older listings…' : older === 'failed' ? 'Older listings could not be loaded, so these totals are not complete. Reload the page to try again.' : 'Counted from the listings saved on this site.' + (store.demo ? ' In demo mode these include sample listings.' : '');
 }
 function drawAdmin() {
+  draw('ajump', [['h-req', 'Verification', requests.filter(r => r.status === 'pending').length], ['h-rep', 'Problems', reports.filter(r => r.status === 'open').length], ['h-lim', 'Safety limits'], ['h-del', 'Deliveries'], ['h-chk', 'Contribution check'], ['h-pos', 'Posts'], ['h-peo', 'People']].map(([i, t, n]) => `<button class="alt" data-jump="${i}">${t}${n ? ` (${n})` : ''}</button>`).join(''));
   const ad = $('ad').value, ap = $('ap').value; draw('astats', deliveryStats());
   part1('adeliv', posts.filter(p => p.method && (!ad || p.method === ad || (ad === 'wait' && state(p) === 'requested') || (ad === 'due' && p.pay === 'pending' && state(p) !== 'expired'))), p => `<article class="item">${head(p, status(p))}${chosen(p)}<p>${esc(p.donor)}, ${esc(p.area)}${p.destArea ? ' to ' + esc(p.destArea) : ''}. ${p.volunteer ? 'Delivery: ' + esc(p.volunteer) + '.' : p.method === 'buy' ? 'Low-price sale, pickup.' : p.method === 'self' ? 'Self pickup.' : 'No delivery person yet.'}</p><details id="log-${esc(p.id)}"><summary>History</summary><ul>${p.log.map(e => `<li>${when(e.at)}: ${HISTORY[e.k] || esc(e.k)}${e.t && e.k !== 'release' ? ', ' + esc(e.t) : ''}</li>`).join('')}</ul></details>${MOVES.paycancel.ok(p, me) ? `<div class="acts">${btn('paycancel', p, 'Mark payment as cancelled', 1, 'Tap again to confirm')}</div>` : ''}</article>`, empty('No deliveries of this kind yet.'));
   drawCheck();
@@ -567,7 +577,7 @@ form('give', async bad => {
   }
   if (!val('allergens')) bad('allergens', 'Enter the allergens, or write "None known".');
   if (!val('prep')) bad('prep', 'Enter where the food was prepared.');
-  const terms = old && old.status !== 'open' ? null : readTerms(bad, qty); if (!terms && old.price > MAX_PRICE * qty) bad('qty', tooFew(old));
+  const terms = old && old.status !== 'open' ? null : readTerms(bad, old ? qty : qty / (+$('packs').value || 1)); if (!terms && old.price > MAX_PRICE * qty) bad('qty', tooFew(old));
   for (const s of ['s1', 's2', 's3', 's4', ...(selling() ? ['s5'] : [])]) if (!$(s).checked) bad(s, 'Complete the safety declaration. Do not post food that fails any check.');
   const set = { food: val('food'), qty, type: $('type').value, cooked, by, storage, allergens: val('allergens'), prep: val('prep'), ...terms };
   if (old) {
@@ -576,9 +586,12 @@ form('give', async bad => {
     await store.move(old.id, 'edit', arg); stopEdit();
     toast(old.status !== 'open' ? 'Changes saved. The people involved have been alerted.' : 'Changes saved.'); return;
   }
-  await store.create({ category: me.category, area: me.area, lat: about(me.lat), lng: about(me.lng), ...set, ...NOTASKED, hygienic: true, declared: true, photo: !!photo, created: n,
-    status: 'open', ...NOBODY, rev: 0, confirmed: false, log: [{ k: 'post', by: me.uid, at: n, t: '' }] }, { phone: me.phone, place: me.place }, photo);
-  clearGive(); toast(set.price ? 'Food posted. People can see it and its price now.' : 'Food posted. Volunteers can see it now.');
+  const many = +$('packs').value || 1; if (many > 1) set.qty = qty / many;
+  let made = 0;
+  try { for (; made < many; made++) await store.create({ category: me.category, area: me.area, lat: about(me.lat), lng: about(me.lng), ...set, ...NOTASKED, hygienic: true, declared: true, photo: !!photo, created: n,
+    status: 'open', ...NOBODY, rev: 0, confirmed: false, log: [{ k: 'post', by: me.uid, at: n, t: '' }] }, { phone: me.phone, place: me.place }, photo); } catch (e) { if (!made) throw e; clearGive(); throw Error(`Only ${made} of ${many} packs were posted. The rest failed, so post them again. ${e.message}`); }
+  // The same food as several listings, so that several people can each take one
+  clearGive(); toast(many > 1 ? `${many} packs posted. Each one can be taken by a different person.` : set.price ? 'Food posted. People can see it and its price now.' : 'Food posted. Volunteers can see it now.');
 });
 const tooFew = p => `The price is ${rs(p.price)}, so there must be at least ${Math.ceil(p.price / MAX_PRICE)} servings. The highest price is ${rs(MAX_PRICE)} for each serving.`;
 function readTerms(bad, qty) {
@@ -597,13 +610,20 @@ function readTerms(bad, qty) {
   if (maxKm && me.lat == null) bad('maxkm', 'Add your map location in Account first, so distances can be checked.');
   return { methods, fee, payer: $('payer').value, maxKm, dnote: val('dnote'), price: 0 };
 }
+// Offer only the splits that share the servings equally
+function drawPacks() {
+  const n = +$('qty').value, was = $('packs').value, fits = Number.isInteger(n) ? [2, 3, 4, 5, 6, 8, 10, 12, 15, 20].filter(k => n > 1 && n <= 5000 && n % k === 0) : [];
+  $('packs').innerHTML = '<option value="1">One listing, for one person</option>' + fits.map(k => `<option value="${k}">${k} packs of ${n / k} ${n / k === 1 ? 'serving' : 'servings'}</option>`).join(''); $('packs').value = fits.includes(+was) ? was : '1';
+  $('packbox').hidden = !!editing; $('packhint').textContent = $('packs').value > 1 ? 'Each pack is posted as its own listing, so different people can take them.' : '';
+}
 const selling = () => $('psell').checked && SELLERS.includes(me?.category);
 function showPaid() {
-  const s = selling(), n = +$('qty').value, x = +$('price').value; $('pricing').hidden = !SELLERS.includes(me?.category);
+  drawPacks(); const packs = +$('packs').value, s = selling(), n = $('qty').value / packs, x = +$('price').value; $('pricing').hidden = !SELLERS.includes(me?.category);
   $('paidbox').hidden = !$('mpaid').checked; $('collection').hidden = s; $('pricebox').hidden = $('s5box').hidden = !s;
+  $('plabel').textContent = packs > 1 ? 'Price for each pack (₹)' : 'Price for all the servings together (₹)';
   $('perone').textContent = n > 0 && x > 0 ? `That is ${each({ price: x, qty: n })} for each serving. The highest is ${rs(MAX_PRICE)}.` : `The highest is ${rs(MAX_PRICE)} for each serving.`;
 }
-for (const i of ['mpaid', 'pgive', 'psell', 'qty', 'price']) $(i).addEventListener('input', showPaid);
+for (const i of ['mpaid', 'pgive', 'psell', 'qty', 'price', 'packs']) $(i).addEventListener('input', showPaid);
 function lockTerms(on, edit = on) { $('fixed').hidden = !on; $('price').disabled = on; $('collection').querySelectorAll('input,select').forEach(e => e.disabled = on); for (const i of ['pgive', 'psell']) $(i).disabled = edit; } // free food cannot become a sale later
 const setTerms = p => { $(p.price ? 'psell' : 'pgive').checked = true; $('price').value = p.price || ''; };
 function clearGive() { $('give').reset(); lockTerms(false); showPaid(); setPhoto(''); photoNew = false; dayTouched = false; $('cday').value = ymd(new Date()); drawLimits(); }
@@ -648,6 +668,8 @@ async function press(b, d) {
   if (d.edit) return startEdit(d.edit);
   if (d.again) return postAgain(d.again);
   if (d.more) { shownParts[d.more] = (shownParts[d.more] || 1) + 1; return render(); }
+  if (d.show) return showCard(d.show);
+  if (d.jump) { const h = $(d.jump); h.scrollIntoView(); h.focus({ preventScroll: true }); return; }
   if ('csv' in d) return saveRecords();
   if ('leave' in d) return leave();
   if (d.demo) { await store.demoSignin(d.demo); if (d.demo === 'a1') location.hash = 'admin'; return; }
@@ -705,6 +727,16 @@ async function press(b, d) {
     await store.block(id, !!d.block, steps); toast(d.block ? 'Account suspended. Its open listings and pickups are closed.' : 'Suspension lifted.');
   }
 }
+// From an alert to the food it is about
+function showCard(to) {
+  if (to[0] === '#') { location.hash = to; return; }
+  location.hash = main();
+  setTimeout(() => {
+    const b = [...$('v-' + main()).querySelectorAll('button')].find(b => [b.dataset.id, b.dataset.edit, b.dataset.again, b.dataset.report].includes(to)), card = b?.closest('article');
+    if (!card) return toast('This food is no longer in your lists.');
+    card.scrollIntoView({ block: 'center' }); card.classList.add('found'); card.tabIndex = -1; card.focus({ preventScroll: true }); setTimeout(() => card.classList.remove('found'), 2500);
+  }, 120);
+}
 /* records: a file the person can open in a spreadsheet */
 function saveRecords() {
   const mine = counted().filter(p => me.admin || donorOf(p, me) || holder(p, me) || asker(p, me)).sort((a, b) => b.created - a.created); if (!mine.length) throw Error('There are no records yet.');
@@ -738,8 +770,9 @@ function locate(i) {
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset;
-  if (!['do', 'demo', 'block', 'geo', 'edit', 'qty', 'eta', 'decide', 'choose', 'ask', 'skip', 'report', 'answer', 'rate', 'badreview', 'hide', 'void', 'again', 'more', 'csv', 'leave'].some(k => k in d)) return;
-  if (d.sure) { const [t, q] = [b.textContent, d.sure]; b.textContent = q; delete b.dataset.sure; setTimeout(() => { b.textContent = t; b.dataset.sure = q; }, 5000); return; } // ask once more before a step that cannot be undone
+  if (!['do', 'demo', 'block', 'geo', 'edit', 'qty', 'eta', 'decide', 'choose', 'ask', 'skip', 'report', 'answer', 'rate', 'badreview', 'hide', 'void', 'again', 'more', 'show', 'jump', 'csv', 'leave'].some(k => k in d)) return;
+  if (d.sure) { armed = { key: tapKey(b), until: Date.now() + 5000 }; return arm(b); } // ask once more before a step that cannot be undone
+  armed = null;
   b.disabled = true;
   try { await press(b, d); } catch (x) { toast(x.message); } finally { b.disabled = false; }
 });

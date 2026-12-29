@@ -39,12 +39,13 @@ Scores are not stored. Each completed handover writes one line to `activity`, an
 Each listing can have one optional photo, and each profile one logo or photo. The browser shrinks them and saves them in Firestore, so Firebase Storage (paid plan) is not needed.
 
 ## Leaving and records
+- Donors and delivery people can print their own profile as a contribution record. It says that it is not an official certificate.
 - "Delete my account" removes the sign-in, profile, phone and address. Finished food records stay, with the names shown at the time. A suspended or admin account cannot delete itself.
 - Impact > Download records saves a CSV file. Donors, recipients and delivery people get their own records, admins get all.
 - Food that nobody has taken 30 minutes before the end gives an "ending soon" alert.
 
 ## Limits
-- One listing goes to one person. For large amounts, post several smaller listings.
+- One listing goes to one person. "Share it as" on the form posts the food as several equal packs, so several people can take it. Packs posted together count as one donation in the score.
 - Alerts show while the site is open. There are no phone notifications.
 - Payments happen between people. The site only records them.
 - Two people who work together with two accounts can still confirm false handovers. Admin > Contribution check lists unusual ones, and an admin can leave them out.

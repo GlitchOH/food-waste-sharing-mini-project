@@ -68,5 +68,26 @@ L.run(async () => {
   await s.getByText('Low-price sales, not in the score').waitFor();
   A.match(await s.textContent('#prof'), /Successfully completed donations0/);
   ok('a sale is counted apart, never as a donation');
+  // Six servings of free food as three packs: three listings, one alert, one donation
+  await go(s, 'give');
+  const K = 'Packs ' + T;
+  await L.fill(s, K, { qty: '6', m: ['self'] });
+  await s.selectOption('#packs', '3');
+  await s.click('#gbtn');
+  await s.getByText('3 packs posted').waitFor();
+  A.deepEqual((await L.docs('posts')).filter(p => p.food === K).map(p => [p.qty, p.methods[0]]), [[2, 'self'], [2, 'self'], [2, 'self']]);
+  await item(r2, K).nth(2).waitFor();
+  for (const p of [r, r2]) {
+    await item(p, K).first().locator('[data-choose=self]').click();
+    await item(p, K).locator('[data-ask]').click();
+    await s.locator('#posts article', { hasText: K }).locator('[data-do=handover]').first().click();
+    await p.locator('#past article', { hasText: K }).waitFor();
+  }
+  await go(h, 'alerts');
+  await go(r, 'alerts');
+  A.ok((await r.textContent('#alerts')).split(K).length < 5, 'one alert for the packs');
+  await s.evaluate(i => (location.hash = 'p-' + i), st.id);
+  await s.waitForFunction(() => /Successfully completed donations1Servings donated4/.test(document.querySelector('#prof').textContent));
+  ok('packs posted together are separate listings but count as one donation');
   A.equal(await r.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
 });
