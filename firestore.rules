@@ -105,10 +105,18 @@ service cloud.firestore {
           && d.photo is bool && d.photo == existsAfter(/databases/$(db)/documents/posts/$(id)/media/photo);
       }
 
-      // Food is always free: there is no field for a food price, and unknown fields are refused.
+      // Food is free, except that food businesses can sell a listing at a low price for pickup (method 'buy').
+      // The price is for the whole listing, at most 50 rupees a serving. Same maximum as MAX_PRICE in app.js.
+      function byHand(m) { return m in ['self', 'buy']; }
+      function price(d) { return d.get('price', 0); }
+      function priceOk(d) {
+        return 'buy' in d.methods
+          ? d.methods.size() == 1 && d.category in ['restaurant', 'hotel', 'bakery', 'catering'] && price(d) is int && price(d) >= 1 && price(d) <= 50 * d.qty
+          : price(d) == 0;
+      }
       // Only paid delivery has a fee, in whole rupees, for transport. Same maximum as MAX_FEE in app.js.
       function termsOk(d) {
-        return d.methods is list && d.methods.size() >= 1 && d.methods.size() <= 3 && d.methods.hasOnly(['free', 'paid', 'self'])
+        return d.methods is list && d.methods.size() >= 1 && d.methods.size() <= 3 && d.methods.hasOnly(['free', 'paid', 'self', 'buy']) && priceOk(d)
           && ('paid' in d.methods
             ? d.fee is int && d.fee >= 1 && d.fee <= 1000 && d.payer in ['donor', 'recipient']
             : d.fee == 0 && d.payer == '' && d.maxKm == 0 && d.dnote == '')
@@ -137,7 +145,7 @@ service cloud.firestore {
       allow create: if active() && me().role == 'donor'
         && next().keys().hasOnly(['donorId', 'donor', 'category', 'area', 'lat', 'lng', 'food', 'qty', 'type', 'cooked', 'by', 'storage', 'allergens',
           'prep', 'hygienic', 'declared', 'photo', 'created', 'status', 'volunteerId', 'volunteer', 'eta', 'rev', 'log',
-          'methods', 'fee', 'payer', 'maxKm', 'dnote', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'confirmed'])
+          'methods', 'fee', 'payer', 'maxKm', 'dnote', 'price', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'confirmed'])
         && next().confirmed == false && next().donorId == uid() && next().donor == me().name && next().category == me().category && next().area == me().area
         && geoOk(next()) && foodOk(next()) && withinLimit(next()) && termsOk(next()) && near(next().created)
         && next().status == 'open' && unassigned(next()) && unrequested(next()) && next().rev == 0
@@ -146,10 +154,11 @@ service cloud.firestore {
 
       // Donor: edit. The collection methods and fee are fixed once someone has asked for the food.
       allow update: if step('edit') && was(['open', 'requested', 'reserved', 'claimed', 'onway']) && next().status == resource.data.status && mineAsDonor() && live()
-        && changed().hasOnly(['food', 'qty', 'type', 'cooked', 'by', 'storage', 'allergens', 'prep', 'photo', 'rev', 'log', 'methods', 'fee', 'payer', 'maxKm', 'dnote'])
+        && changed().hasOnly(['food', 'qty', 'type', 'cooked', 'by', 'storage', 'allergens', 'prep', 'photo', 'rev', 'log', 'methods', 'fee', 'payer', 'maxKm', 'dnote', 'price'])
         && logged('edit') && next().rev == resource.data.rev + 1 && foodOk(next())
         && (!changed().hasAny(['cooked', 'by', 'storage']) || withinLimit(next()))
-        && (!changed().hasAny(['methods', 'fee', 'payer', 'maxKm', 'dnote']) || (was(['open']) && termsOk(next())));
+        && (!changed().hasAny(['qty', 'price']) || priceOk(next()))
+        && (!changed().hasAny(['methods', 'fee', 'payer', 'maxKm', 'dnote', 'price']) || (was(['open']) && termsOk(next()) && ('buy' in next().methods) == ('buy' in resource.data.methods)));
       // Donor: cancel, or confirm the food was handed over.
       allow update: if step('cancel') && next().status == 'cancelled' && was(['open', 'requested', 'reserved', 'claimed', 'onway']) && mineAsDonor()
         && changed().hasOnly(['status', 'pay', 'log']) && payClosed() && logged('cancel');
@@ -166,7 +175,7 @@ service cloud.firestore {
         && changed().hasOnly(['status', 'method', 'recipientId', 'destArea', 'destLat', 'destLng', 'charge', 'pay', 'log'])
         && next().recipientId == uid() && next().method in resource.data.methods && next().destArea == me().area && destOk()
         && next().charge == (next().method == 'paid' ? resource.data.fee : 0) && next().pay == (next().method == 'paid' ? 'pending' : '')
-        && (next().method == 'self' ? next().status == 'reserved' && logged('reserve') : next().status == 'requested' && logged('request') && inRange())
+        && (byHand(next().method) ? next().status == 'reserved' && logged('reserve') : next().status == 'requested' && logged('request') && inRange())
         && user(resource.data.donorId).blocked == false
         && getAfter(/databases/$(db)/documents/posts/$(id)/private/dest).data.uid == uid();
       // Recipient takes the request back, or an admin does when suspending the recipient.
@@ -236,7 +245,7 @@ service cloud.firestore {
         allow create, update: if active() && request.resource.data.keys().hasOnly(['uid', 'name', 'phone', 'place'])
           && request.resource.data.uid == uid() && request.resource.data.name == me().name && text(request.resource.data.phone, 20)
           && post().status == 'open' && later().recipientId == uid()
-          && (later().method == 'self' ? request.resource.data.place == '' : text(request.resource.data.place, 120));
+          && (later().method in ['self', 'buy'] ? request.resource.data.place == '' : text(request.resource.data.place, 120));
         allow delete: if signedIn() && (resource == null || resource.data.uid == uid() || isAdmin());
       }
     }
@@ -276,13 +285,13 @@ service cloud.firestore {
       allow read: if true;
       allow create: if active() && a().keys().hasOnly(['kind', 'post', 'donorId', 'volunteerId', 'method', 'qty', 'food', 'made', 'at', 'void'])
         && a().void == false && near(a().at) && a().donorId == after().donorId && a().qty == after().qty && a().food == after().food && a().made == after().created
-        && ((a().kind == 'offer' && id == 'offer-' + a().post && !exists(/databases/$(db)/documents/posts/$(a().post)) && a().donorId == uid() && a().volunteerId == '' && a().method == '')
+        && ((a().kind == 'offer' && id == 'offer-' + a().post && !exists(/databases/$(db)/documents/posts/$(a().post)) && a().donorId == uid() && a().volunteerId == '' && a().method == ('buy' in after().methods ? 'buy' : ''))
           || (a().kind == 'accept' && id == lineId() && before().status in ['open', 'requested'] && after().status == 'claimed' && after().volunteerId == uid()
             && a().volunteerId == uid() && a().method == after().method)
           || (a().kind == 'cancel' && id == lineId() && before().status in ['claimed', 'onway'] && before().volunteerId == uid() && after().volunteerId == ''
             && a().volunteerId == uid() && a().method == before().method)
           || (a().kind == 'done' && id == 'done-' + a().post && after().confirmed == true
-            && (after().status == 'delivered' || (after().status == 'collected' && after().method == 'self'))
+            && (after().status == 'delivered' || (after().status == 'collected' && after().method in ['self', 'buy']))
             && uid() in [after().donorId, after().volunteerId, after().recipientId] && a().volunteerId == after().volunteerId && a().method == after().method));
       // An admin can leave a suspicious line out of all counts, or put it back.
       allow update: if isAdmin() && changed().hasOnly(['void']) && a().void is bool;
@@ -295,7 +304,7 @@ service cloud.firestore {
       allow read: if resource.data.hidden == false || (signedIn() && resource.data.by == uid()) || isAdmin();
       allow create: if active() && q().keys().hasOnly(['post', 'by', 'byRole', 'to', 'as', 'stars', 'text', 'method', 'at', 'hidden'])
         && id == q().post + '_' + uid() + '_' + q().to && q().by == uid() && q().to != uid() && q().to != ''
-        && deal().confirmed == true && (deal().status == 'delivered' || (deal().status == 'collected' && deal().method == 'self'))
+        && deal().confirmed == true && (deal().status == 'delivered' || (deal().status == 'collected' && deal().method in ['self', 'buy']))
         && uid() in [deal().donorId, deal().volunteerId, deal().recipientId] && q().byRole == me().role
         && ((q().as == 'volunteer' && q().to == deal().volunteerId && q().stars.size() == 4)
           || (q().as == 'donor' && q().to == deal().donorId && deal().category == 'individual' && q().stars.size() == 4)

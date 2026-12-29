@@ -1,6 +1,9 @@
 {
 const MIN = 60000, DAY = 1440 * MIN, NEAR_KM = 25; // NEAR_KM: volunteers are not alerted about food farther away than this
 const MAX_FEE = 1000; // rupees, for transport only. Change it in firestore.rules too.
+const MAX_PRICE = 50; // rupees for each serving of low-price food. Change it in firestore.rules too.
+const SELLERS = ['restaurant', 'hotel', 'bakery', 'catering']; // only these donors can ask for a low price
+const byHand = m => m === 'self' || m === 'buy'; // the recipient comes to the donor
 const $ = i => document.getElementById(i);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const ACTIVE = ['open', 'requested', 'reserved', 'claimed', 'onway'], TAKEN = ['claimed', 'onway'];
@@ -14,11 +17,11 @@ const donorOf = (p, u) => p.donorId === u.uid, holder = (p, u) => p.volunteerId 
 const asker = (p, u) => !!p.recipientId && p.recipientId === u.uid;
 const NOBODY = { volunteerId: '', volunteer: '', eta: 0 }, NOTASKED = { method: '', recipientId: '', destArea: '', destLat: null, destLng: null, charge: 0, pay: '' };
 // Listings saved by an earlier version lack some fields. Fill them, so one old record cannot break the page.
-const whole = p => ({ category: '', area: '', lat: null, lng: null, storage: '', allergens: 'Not recorded', prep: 'Not recorded', ...NOBODY, ...NOTASKED, methods: ['free'], fee: 0, payer: '', maxKm: 0, dnote: '', rev: 0, confirmed: false, log: [], ...p });
+const whole = p => ({ category: '', area: '', lat: null, lng: null, storage: '', allergens: 'Not recorded', prep: 'Not recorded', ...NOBODY, ...NOTASKED, methods: ['free'], fee: 0, payer: '', maxKm: 0, dnote: '', price: 0, rev: 0, confirmed: false, log: [], ...p });
 const closePay = p => p.pay === 'pending' ? 'cancelled' : p.pay;
-const TERMS = ['methods', 'fee', 'payer', 'maxKm', 'dnote'];
+const TERMS = ['methods', 'fee', 'payer', 'maxKm', 'dnote', 'price'];
 // What a recipient's request writes. The charge is always the donor's listed fee, or zero.
-const asked = (u, p, a) => ({ status: a.method === 'self' ? 'reserved' : 'requested', method: a.method, recipientId: u.uid, destArea: u.area, destLat: about(u.lat), destLng: about(u.lng), charge: a.method === 'paid' ? p.fee : 0, pay: a.method === 'paid' ? 'pending' : '' });
+const asked = (u, p, a) => ({ status: byHand(a.method) ? 'reserved' : 'requested', method: a.method, recipientId: u.uid, destArea: u.area, destLat: about(u.lat), destLng: about(u.lng), charge: a.method === 'paid' ? p.fee : 0, pay: a.method === 'paid' ? 'pending' : '' });
 const canAsk = (p, u) => p.status === 'open' && !gone(p) && u.role === 'recipient';
 const MOVES = {
   edit: { ok: (p, u) => donorOf(p, u) && ACTIVE.includes(p.status) && !gone(p), set: step('edit', (u, p, a) => ({ ...a.set, rev: p.rev + 1 }), (u, p, a) => changes(p, a)), say: 'Changes saved.' },
@@ -27,7 +30,7 @@ const MOVES = {
   confirm: { ok: (p, u) => donorOf(p, u) && !p.confirmed && ['collected', 'delivered'].includes(p.status), set: step('handover', () => ({ confirmed: true })), say: 'Handover confirmed. Thank you.' },
   received: { ok: (p, u) => asker(p, u) && p.status === 'delivered' && !p.log.some(e => e.k === 'received' && e.by === u.uid), set: step('received', () => ({ confirmed: true })), say: 'Thank you for confirming.' },
   request: { ok: canAsk, same: (p, a) => p.methods.includes(a.method) && p.fee === a.fee && p.payer === a.payer, set: step('request', asked, u => u.area), say: 'Request sent. Delivery people can see it now.' },
-  reserve: { ok: canAsk, same: (p, a) => p.methods.includes(a.method), set: step('reserve', asked, u => u.area), say: 'Reserved for you. The pickup address is at the top.' },
+  reserve: { ok: canAsk, same: (p, a) => p.methods.includes(a.method) && p.price === a.price, set: step('reserve', asked, u => u.area), say: 'Reserved for you. The pickup address is at the top.' },
   unrequest: { ok: (p, u) => (asker(p, u) || (u.admin && p.recipientId)) && ['requested', 'reserved', ...TAKEN].includes(p.status), set: step('unrequest', () => ({ status: 'open', ...NOTASKED, ...NOBODY })), say: 'Request cancelled. The food is available to others again.' },
   claim: { ok: (p, u) => u.role === 'volunteer' && !gone(p) && (p.status === 'open' ? p.methods.includes('free') : p.status === 'requested' && (p.method === 'free' || u.category === 'courier')),
     set: step('claim', (u, p) => ({ status: 'claimed', ...NOBODY, volunteerId: u.uid, volunteer: u.name, method: p.status === 'open' ? 'free' : p.method }), u => u.name), say: 'Accepted. The address and phone are at the top.' },
@@ -41,10 +44,10 @@ const MOVES = {
   remove: { ok: (p, u) => u.admin && p.status !== 'removed', set: step('remove', (u, p) => ({ status: 'removed', pay: closePay(p) })), say: 'Post removed.' }
 };
 // The contribution ledger: one line when food is offered, accepted, given back, or finished and confirmed by a second person.
-const finished = p => !!p.confirmed && (p.status === 'delivered' || (p.status === 'collected' && p.method === 'self'));
+const finished = p => !!p.confirmed && (p.status === 'delivered' || (p.status === 'collected' && byHand(p.method)));
 function ledger(old, p, action, u, id) {
   const line = (kind, name, x) => ({ id: kind + '-' + name, set: { kind, post: id, donorId: p.donorId, volunteerId: '', method: '', qty: p.qty, food: p.food, made: p.created, at: Date.now(), void: false, ...x } });
-  if (action === 'post') return line('offer', id);
+  if (action === 'post') return line('offer', id, { method: p.methods.includes('buy') ? 'buy' : '' });
   if (action === 'claim') return line('accept', id + '-' + p.log.length, { volunteerId: u.uid, method: p.method });
   if (action === 'release' && old.volunteerId === u.uid) return line('cancel', id + '-' + p.log.length, { volunteerId: u.uid, method: old.method });
   return finished(p) && !finished(old) ? line('done', id, { volunteerId: p.volunteerId, method: p.method }) : null;
@@ -91,12 +94,12 @@ function km(a, b) {
   return 12742 * Math.asin(Math.sqrt(h));
 }
 const about = v => v == null ? null : Math.round(v * 100) / 100; // listings and requests show a rounded map point only
-const rs = n => '₹' + Number(n);
+const rs = n => '₹' + (typeof n === 'string' && n.includes('.') ? n : Number(n));
 function changes(p, a) {
   const s = a.set, out = [], say = (k, name, f = x => x) => { if (k in s && s[k] !== p[k]) out.push(`${name} ${f(p[k])} to ${f(s[k])}`); };
   say('food', 'food'); say('qty', 'servings'); say('type', 'type', x => x === 'non' ? 'non-veg' : 'veg'); say('by', 'collect before', when); say('cooked', 'cooked time', when);
   say('storage', 'storage', x => STORE[x]); say('allergens', 'allergens'); say('prep', 'prepared at'); if (a.photo !== undefined) out.push('photo');
-  if (TERMS.some(k => k in s && String(s[k]) !== String(p[k]))) out.push('collection method: ' + s.methods.map(m => m === 'paid' ? `paid delivery ${rs(s.fee)}, paid by the ${s.payer}` : m === 'free' ? 'free delivery' : 'self pickup').join(', '));
+  if (TERMS.some(k => k in s && String(s[k]) !== String(p[k]))) out.push('collection method: ' + s.methods.map(m => m === 'paid' ? `paid delivery ${rs(s.fee)}, paid by the ${s.payer}` : m === 'free' ? 'free delivery' : m === 'buy' ? 'low price ' + rs(s.price) : 'self pickup').join(', '));
   return out.join('; ');
 }
 // Redraw only when something changed, and keep what someone is typing in a list.
@@ -136,7 +139,7 @@ function route() {
   if (view === 'alerts' && before !== 'alerts') readAlerts();
   if (view === 'impact') loadOlder();
   if (view === 'home') showTotals();
-  watchPublic(); drawPublic(); drawNav();
+  watchPublic(); drawPublic(); drawNav(); if (view !== before) render();
 }
 
 /* alerts: worked out from each listing's own history, so nothing extra is stored or sent */
@@ -155,7 +158,7 @@ function notices() {
     const f = p.food, said = {}, [as, log] = part(p), s = state(p), eta = p.eta ? `${p.volunteer} will arrive about ${when(p.eta)} for ${f}.` : '', way = p.volunteer ? `${p.volunteer} is on the way for ${f}.` : '', stop = 'Do not go to collect it.';
     for (const e of log) if (e.by !== me.uid) {
       const t = {
-        donor: { request: `Delivery of ${f} was requested for ${e.t}.`, reserve: `${f} was reserved for self pickup.`, unrequest: `The request for ${f} was cancelled.${s === 'open' ? ' It is available again.' : ''}`, claim: `${e.t} accepted ${f}.`, eta, onway: way, received: `The recipient confirmed that ${f} arrived.`, release: `${e.t} cancelled the pickup of ${f}.${s === 'open' ? ' It is available again.' : ''}`, pickup: `${p.volunteer} picked up ${f}.${p.confirmed ? '' : ' Please confirm the handover.'}`, deliver: `${p.volunteer} delivered ${f}.`, paid: p.payer === 'donor' ? `Your ${rs(p.charge)} payment for ${f} was recorded.` : '', remove: `An admin removed your listing ${f}.` },
+        donor: { request: `Delivery of ${f} was requested for ${e.t}.`, reserve: `${f} was reserved for ${p.price ? 'pickup at ' + rs(p.price) : 'self pickup'}.`, unrequest: `The request for ${f} was cancelled.${s === 'open' ? ' It is available again.' : ''}`, claim: `${e.t} accepted ${f}.`, eta, onway: way, received: `The recipient confirmed that ${f} arrived.`, release: `${e.t} cancelled the pickup of ${f}.${s === 'open' ? ' It is available again.' : ''}`, pickup: `${p.volunteer} picked up ${f}.${p.confirmed ? '' : ' Please confirm the handover.'}`, deliver: `${p.volunteer} delivered ${f}.`, paid: p.payer === 'donor' ? `Your ${rs(p.charge)} payment for ${f} was recorded.` : '', remove: `An admin removed your listing ${f}.` },
         volunteer: { edit: `The donor changed ${f}: ${e.t}.`, cancel: `The donor cancelled ${f}. ${stop}`, unrequest: `The recipient cancelled the request for ${f}. ${stop}`, handover: `Collection of ${f} is confirmed.`, paycancel: `An admin marked the payment for ${f} as cancelled.`, remove: `An admin removed ${f}. ${stop}` },
         recipient: { edit: `The donor changed ${f}: ${e.t}.`, cancel: `The donor cancelled ${f}. It will not be coming.`, claim: `${e.t} will bring ${f}.`, eta: eta && `${p.volunteer} will reach the donor about ${when(p.eta)} for ${f}.`, onway: way, release: `${e.t} can no longer bring ${f}. Your request is waiting for someone else.`, handover: `${f} was handed over.`, pickup: `${f} was picked up and is coming to you.`, deliver: `${f} was delivered. Please confirm that you received it.`, paid: p.payer === 'recipient' ? `Your ${rs(p.charge)} payment for ${f} was recorded.` : '', remove: `An admin removed ${f}. It will not be coming.`, unrequest: `An admin cancelled your request for ${f}.` }
       }[as][e.k];
@@ -168,7 +171,7 @@ function notices() {
     if (due && donorOf(p, me)) add(p.id + 'last', soon, `Nobody has taken ${f} yet, and 30 minutes are left. Share it, or give more time if the food is still safe.`);
     if (now || (km(me, p) ?? 0) > NEAR_KM) continue;
     if (due && soon > me.created && !me.skipped.includes(p.id) && (s === 'open' ? me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')) : MOVES.claim.ok(p, me))) add(p.id + 'last', soon, `Ending soon: ${f}, ${p.qty} servings in ${p.area}. Nobody has taken it yet.`);
-    if (s === 'open' && p.created > me.created && (me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')))) add(p.id + 'new', p.created, `New food: ${f}, ${p.qty} servings in ${p.area}.`);
+    if (s === 'open' && p.created > me.created && (me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')))) add(p.id + 'new', p.created, `New ${p.price ? 'low-price ' : ''}food: ${f}, ${p.qty} servings in ${p.area}${p.price ? ', ' + rs(p.price) + ' in all' : ''}.`);
     if (s === 'requested' && MOVES.claim.ok(p, me) && !me.skipped.includes(p.id)) { const at = p.log.findLast(e => e.k === 'request')?.at || 0; if (at > me.created) add(p.id + 'ask' + at, at, `New ${p.method} delivery request${p.charge ? ' for ' + rs(p.charge) : ''}: ${f}, ${p.area} to ${p.destArea}.`); }
   }
   if (request?.decided && request.status !== 'pending') add('ver' + request.decided, request.decided, request.status === 'approved' ? 'Your account is verified.' : `Your verification request was not approved.${request.reason ? ' ' + request.reason : ''}`);
@@ -195,10 +198,12 @@ const facts = p => `<p class="spec"><span class="big"><b>${Number(p.qty)}</b> se
 const safety = p => `<p><small>${STORE[p.storage] || 'Storage not given'}. Allergens: ${esc(p.allergens)}. Prepared at: ${esc(p.prep)}.</small></p>`;
 const far = p => { const d = km(me, p); return d == null ? '' : `. ${d < 1 ? 'Less than 1 km' : 'About ' + (d < 10 ? d.toFixed(1) : Math.round(d)) + ' km'} away`; };
 const giver = p => `<p>${who(p.donorId, p.donor)}<br>${esc(CATS.donor[p.category] || '')}, ${esc(p.area)}${far(p)}</p>`;
-const METHOD = { free: 'FREE DELIVERY', paid: 'PAID DELIVERY', self: 'SELF PICKUP' };
-const tag = (m, fee) => `<span class="m ${m}">${METHOD[m]}${m === 'paid' ? ' ' + rs(fee) : ''}</span>`;
-const offers = p => `<p class="tags">${['free', 'paid', 'self'].filter(m => p.methods.includes(m)).map(m => tag(m, p.fee)).join('')}</p>${p.methods.includes('paid') ? `<p><small>The food is free. The ${rs(p.fee)} is for transport and is paid by the ${p.payer}.${p.maxKm ? ` Up to ${p.maxKm} km.` : ''}${p.dnote ? ' ' + esc(p.dnote) : ''}</small></p>` : ''}`;
-const chosen = p => p.method ? `<p class="tags">${tag(p.method, p.charge)}</p>${p.method === 'paid' ? `<p>The food is free. Transport fee ${rs(p.charge)}, paid by the ${p.payer} directly to the delivery person. Payment: <strong>${PAY[state(p) === 'expired' ? 'cancelled' : p.pay]}</strong>.${p.dnote ? ' ' + esc(p.dnote) : ''}</p>` : ''}` : offers(p);
+const METHOD = { free: 'FREE DELIVERY', paid: 'PAID DELIVERY', self: 'SELF PICKUP', buy: 'LOW PRICE' };
+const tag = (m, p) => `<span class="m ${m}">${METHOD[m]}${m === 'paid' ? ' ' + rs(p.fee) : m === 'buy' ? ' ' + rs(p.price) : ''}</span>`;
+const each = p => { const n = p.price / p.qty; return rs(n % 1 ? n.toFixed(2) : n); };
+const cost = p => `<p>${rs(p.price)} for all ${Number(p.qty)} servings, ${each(p)} each. Collect it and pay the seller directly.</p>`;
+const offers = p => p.methods.includes('buy') ? `<p class="tags">${tag('buy', p)}</p>${cost(p)}` : `<p class="tags">${['free', 'paid', 'self'].filter(m => p.methods.includes(m)).map(m => tag(m, p)).join('')}</p>${p.methods.includes('paid') ? `<p><small>The food is free. The ${rs(p.fee)} is for transport and is paid by the ${p.payer}.${p.maxKm ? ` Up to ${p.maxKm} km.` : ''}${p.dnote ? ' ' + esc(p.dnote) : ''}</small></p>` : ''}`;
+const chosen = p => p.method && p.method !== 'buy' ? `<p class="tags">${tag(p.method, p)}</p>${p.method === 'paid' ? `<p>The food is free. Transport fee ${rs(p.charge)}, paid by the ${p.payer} directly to the delivery person. Payment: <strong>${PAY[state(p) === 'expired' ? 'cancelled' : p.pay]}</strong>.${p.dnote ? ' ' + esc(p.dnote) : ''}</p>` : ''}` : offers(p);
 const trip = p => { const d = km(p, { lat: p.destLat, lng: p.destLng }); return `<p>From ${esc(p.area)}${far(p)}<br>To ${esc(p.destArea)}${d == null ? '. Distance not known' : `. About ${d < 10 ? d.toFixed(1) : Math.round(d)} km from the donor`}</p>`; };
 // Phone and address, loaded only for the people allowed to see them. The key changes when the people do.
 function party(p, which) { const k = [p.id, which, p.volunteerId, p.recipientId, p.status === 'open'].join('/'); if (!(k in contacts)) getContact(p.id, which, k); return contacts[k]; }
@@ -211,7 +216,7 @@ const review = p => targets(p).map(([id, as, name]) => { const k = esc(p.id + '-
 const problem = p => `<details id="rep-${esc(p.id)}"><summary>Report a problem</summary><div class="acts"><label>What went wrong?<input class="keep" id="why-${esc(p.id)}" data-was="" maxlength="500"></label><button class="alt" data-report="${esc(p.id)}">Send to admin</button></div></details>`;
 // A message for WhatsApp groups. It never has the address or phone.
 const site = () => /^https?:$/.test(location.protocol) && !store.demo ? ' ' + location.origin + location.pathname : '';
-const shareLink = p => `<a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(`Free food on Baakki: ${p.food}, ${p.qty} servings, ${p.type === 'non' ? 'non-veg' : 'veg'}, in ${p.area}. Collect before ${when(p.by)}. Sign in on the site to take it.${site()}`)}">Share on WhatsApp</a>`;
+const shareLink = p => `<a class="btn" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(`${p.price ? 'Low-price' : 'Free'} food on Baakki: ${p.food}, ${p.qty} servings${p.price ? ' for ' + rs(p.price) : ''}, ${p.type === 'non' ? 'non-veg' : 'veg'}, in ${p.area}. Collect before ${when(p.by)}. Sign in on the site to take it.${site()}`)}">Share on WhatsApp</a>`;
 const btn = (act, p, text, alt, sure) => `<button class="${alt ? 'alt' : ''}" data-do="${act}" data-id="${esc(p.id)}"${sure ? ` data-sure="${sure}"` : ''}>${text}</button>`;
 const empty = t => `<p class="empty">${t}</p>`;
 const pic = p => {
@@ -224,32 +229,40 @@ function lastEdit(p) { const e = part(p)[1].findLast(e => e.k === 'edit'); retur
 function render() {
   if (!me || me.needsProfile) return;
   $('note').hidden = !me.blocked; $('note').textContent = me.blocked ? 'An admin has suspended this account. You cannot see, post or accept food.' : '';
-  $('gplace').textContent = me.place; $('nogeo').hidden = me.lat != null; drawVerify(); announce(); drawNav();
+  if ($('pricing').hidden === SELLERS.includes(me.category)) showPaid(); $('gplace').textContent = me.place; $('nogeo').hidden = me.lat != null; drawVerify(); announce(); drawNav();
   if (!posts) { for (const i of ['posts', 'open', 'aposts', 'alerts']) draw(i, empty(me.blocked ? 'Not available while the account is suspended.' : 'Loading…')); return; }
-  draw('posts', posts.filter(p => donorOf(p, me)).map(p => { const s = state(p), live = ACTIVE.includes(s), guest = s === 'reserved' && party(p, 'dest');
+  if (view === 'give') drawGive(); else if (view === 'collect') drawCollect(); else if (view === 'impact') drawImpact(); else if (view === 'admin' && me.admin) drawAdmin();
+  if (view === 'alerts') draw('alerts', notices().map(n => `<article class="item ${n.at > readUpTo ? 'unread' : ''}"><div class="top"><p>${esc(n.text)}</p><span>${when(n.at)}</span></div></article>`).join('') || empty('No alerts yet. Changes to your food and pickups will show here.'));
+}
+// Long lists show the first part, with a button for the rest.
+const PART = 20, shownParts = {};
+function part1(id, list, card, none) {
+  const n = (shownParts[id] || 1) * PART, rest = list.length - n;
+  draw(id, list.slice(0, n).map(card).join('') + (rest > 0 ? `<p class="more"><button class="alt" data-more="${id}">Show more (${rest})</button></p>` : '') || none);
+}
+function drawGive() {
+  const live = p => ACTIVE.includes(state(p)) || MOVES.confirm.ok(p, me); // what needs attention comes first
+  part1('posts', posts.filter(p => donorOf(p, me)).sort((a, b) => live(b) - live(a) || b.created - a.created), p => { const s = state(p), live = ACTIVE.includes(s), guest = s === 'reserved' && party(p, 'dest');
     return `<article class="item">${head(p, status(p))}${chosen(p)}${pic(p)}${facts(p)}${safety(p)}` +
       (TAKEN.includes(s) ? `<p>${who(p.volunteerId, p.volunteer)} ${s === 'onway' ? 'is on the way' : 'is coming to collect this'}.${p.eta ? ` Arriving about ${when(p.eta)}.` : ''}</p>` : s === 'open' ? '<p>Waiting for someone to take it.</p>' : s === 'requested' ? `<p>Going to ${esc(p.destArea)}. Waiting for a delivery person.</p>` : s === 'reserved' ? `<p>${guest ? `${esc(guest.name)} will collect it. Phone: ${phone(guest)}` : 'A recipient will collect it.'}</p>` : '') +
-      (s === 'collected' || s === 'delivered' ? `<p>${p.method === 'self' ? 'Collected by the recipient' : (s === 'delivered' ? 'Delivered by ' : 'Collected by ') + esc(p.volunteer)}.</p>` : '') +
-      (live ? `<div class="acts">${TAKEN.includes(s) || s === 'reserved' ? btn('handover', p, 'Food handed over') : ''}<label>Available servings<input class="keep" id="qty-${esc(p.id)}" data-was="${Number(p.qty)}" type="number" min="1" max="5000" value="${Number(p.qty)}"></label><button class="alt" data-qty="${esc(p.id)}">Update</button><button class="alt" data-edit="${esc(p.id)}">Edit</button>${['open', 'requested'].includes(s) ? shareLink(p) : ''}${btn('cancel', p, 'Cancel listing', 1, 'Tap again to cancel')}</div>` : '') + (MOVES.confirm.ok(p, me) ? `<p>${esc(p.volunteer)} recorded the pickup. Please confirm that you handed the food over.</p><div class="acts">${btn('confirm', p, 'Confirm handover')}</div>` : '') + (live || s === 'removed' ? '' : `<div class="acts"><button class="alt" data-again="${esc(p.id)}">Post again</button></div>`) + review(p) + (p.method ? problem(p) : '') + '</article>'; }).join('') || empty('Nothing posted yet. Fill in the form to post your first food.'));
-
-  const rec = me.role === 'recipient', own = posts.filter(p => rec ? asker(p, me) : holder(p, me)), mine = own.filter(p => { const s = state(p); return rec ? ['requested', 'reserved', ...TAKEN].includes(s) || (s === 'collected' && p.method !== 'self') : [...TAKEN, 'collected'].includes(s) || (s === 'delivered' && p.pay === 'pending'); }), past = own.filter(p => !mine.includes(p));
+      (s === 'collected' || s === 'delivered' ? `<p>${byHand(p.method) ? 'Collected by the recipient' : (s === 'delivered' ? 'Delivered by ' : 'Collected by ') + esc(p.volunteer)}.</p>` : '') +
+      (live ? `<div class="acts">${TAKEN.includes(s) || s === 'reserved' ? btn('handover', p, p.price ? `Handed over, ${rs(p.price)} received` : 'Food handed over') : ''}<label>Available servings<input class="keep" id="qty-${esc(p.id)}" data-was="${Number(p.qty)}" type="number" min="1" max="5000" value="${Number(p.qty)}"></label><button class="alt" data-qty="${esc(p.id)}">Update</button><button class="alt" data-edit="${esc(p.id)}">Edit</button>${['open', 'requested'].includes(s) ? shareLink(p) : ''}${btn('cancel', p, 'Cancel listing', 1, 'Tap again to cancel')}</div>` : '') + (MOVES.confirm.ok(p, me) ? `<p>${esc(p.volunteer)} recorded the pickup. Please confirm that you handed the food over.</p><div class="acts">${btn('confirm', p, 'Confirm handover')}</div>` : '') + (live || s === 'removed' ? '' : `<div class="acts"><button class="alt" data-again="${esc(p.id)}">Post again</button></div>`) + review(p) + (p.method ? problem(p) : '') + '</article>'; }, empty('Nothing posted yet. Fill in the form to post your first food.'));
+}
+function drawCollect() {
+  const rec = me.role === 'recipient', own = posts.filter(p => rec ? asker(p, me) : holder(p, me)), mine = own.filter(p => { const s = state(p); return rec ? ['requested', 'reserved', ...TAKEN].includes(s) || (s === 'collected' && !byHand(p.method)) : [...TAKEN, 'collected'].includes(s) || (s === 'delivered' && p.pay === 'pending'); }), past = own.filter(p => !mine.includes(p));
   $('minebox').hidden = !mine.length; $('pastbox').hidden = !past.length; $('reqbox').hidden = me.role !== 'volunteer'; $('fwbox').hidden = !rec;
   $('minehead').textContent = rec ? 'Your requests' : 'Your pickups'; $('pasthead').textContent = rec ? 'Past requests' : 'Past pickups';
-  $('openhead').textContent = rec ? 'Free food near you' : 'Food ready to collect'; $('openhint').textContent = rec ? 'All food is free. Choose delivery or self pickup.' : 'Accept these to take food to people in need yourself, free of charge.';
+  $('openhead').textContent = rec ? 'Food near you' : 'Food ready to collect'; $('openhint').textContent = rec ? 'Free food is shown first. Food businesses can also sell extra food at a low price, for pickup.' : 'Accept these to take food to people in need yourself, free of charge.';
   draw('mine', mine.map(rec ? askedCard : jobCard).join(''));
   draw('past', past.slice(0, 10).map(p => `<article class="item">${head(p, status(p))}<p>${esc(p.donor)}, ${esc(p.area)}. ${Number(p.qty)} servings.</p>${chosen(p)}${p.status === 'cancelled' ? '<p>The donor cancelled this listing.</p>' : ''}${MOVES.received.ok(p, me) ? `<div class="acts">${btn('received', p, 'I received it')}</div>` : ''}${state(p) === 'delivered' && !p.confirmed && !rec ? '<p><small>Waiting for the donor or recipient to confirm. It counts in your profile after that.</small></p>' : ''}${review(p)}${problem(p)}</article>`).join(''));
 
   const fm = $('fm').value, asks = posts.filter(p => state(p) === 'requested' && !me.skipped.includes(p.id));
-  draw('reqs', asks.filter(p => !fm || p.method === fm).sort((a, b) => a.by - b.by).map(p => `<article class="item">${head(p, timeLeft(p))}${chosen(p)}${trip(p)}${giver(p)}${pic(p)}${facts(p)}${safety(p)}<div class="acts">${MOVES.claim.ok(p, me) ? btn('claim', p, p.method === 'paid' ? `Accept for ${rs(p.charge)}` : 'Accept free delivery') : '<p>Paid deliveries are for accounts registered as a delivery person.</p>'}<button class="alt" data-skip="${esc(p.id)}">Reject</button></div></article>`).join('') || empty(asks.length ? 'No requests of this kind right now.' : 'No one is waiting for a delivery right now.'));
+  part1('reqs', asks.filter(p => !fm || p.method === fm).sort((a, b) => a.by - b.by), p => `<article class="item">${head(p, timeLeft(p))}${chosen(p)}${trip(p)}${giver(p)}${pic(p)}${facts(p)}${safety(p)}<div class="acts">${MOVES.claim.ok(p, me) ? btn('claim', p, p.method === 'paid' ? `Accept for ${rs(p.charge)}` : 'Accept free delivery') : '<p>Paid deliveries are for accounts registered as a delivery person.</p>'}<button class="alt" data-skip="${esc(p.id)}">Reject</button></div></article>`, empty(asks.length ? 'No requests of this kind right now.' : 'No one is waiting for a delivery right now.'));
 
   const q = $('q').value.trim().toLowerCase(), t = $('ft').value, c = $('fc').value, w = rec ? $('fw').value : 'free', d = +$('fd').value, o = $('fo').value, all = posts.filter(p => state(p) === 'open' && (rec || p.methods.includes('free'))), near = p => km(me, p) ?? 1e9;
-  draw('open', all.filter(p => (!t || p.type === t) && (!c || p.category === c) && (!w || p.methods.includes(w)) && (!d || near(p) <= d) && (!q || [p.food, p.area, p.donor].join(' ').toLowerCase().includes(q)))
-    .sort((a, b) => o === 'near' ? near(a) - near(b) || a.by - b.by : o === 'new' ? b.created - a.created : a.by - b.by)
-    .map(p => `<article class="item">${head(p, timeLeft(p))}${rec ? offers(p) : ''}${pic(p)}${giver(p)}${facts(p)}${safety(p)}${rec ? choice(p) : `<p>The full address is shown after you accept.</p><div class="acts">${btn('claim', p, 'Accept pickup')}</div>`}</article>`).join('')
-    || empty(all.length ? (d && me.lat == null ? 'Add your map location in Account to filter by distance.' : 'No food matches your search.') : 'No food is waiting right now. New posts will appear here by themselves.'));
-
-  draw('alerts', notices().map(n => `<article class="item ${n.at > readUpTo ? 'unread' : ''}"><div class="top"><p>${esc(n.text)}</p><span>${when(n.at)}</span></div></article>`).join('') || empty('No alerts yet. Changes to your food and pickups will show here.'));
-  drawImpact(); if (me.admin) drawAdmin();
+  part1('open', all.filter(p => (!t || p.type === t) && (!c || p.category === c) && (!w || p.methods.includes(w)) && (!d || near(p) <= d) && (!q || [p.food, p.area, p.donor].join(' ').toLowerCase().includes(q)))
+    .sort((a, b) => !!a.price - !!b.price || (o === 'near' ? near(a) - near(b) || a.by - b.by : o === 'new' ? b.created - a.created : a.by - b.by)), p => `<article class="item">${head(p, timeLeft(p))}${rec ? offers(p) : ''}${pic(p)}${giver(p)}${facts(p)}${safety(p)}${rec ? choice(p) : `<p>The full address is shown after you accept.</p><div class="acts">${btn('claim', p, 'Accept pickup')}</div>`}</article>`,
+    empty(all.length ? (d && me.lat == null ? 'Add your map location in Account to filter by distance.' : 'No food matches your search.') : 'No food is waiting right now. New posts will appear here by themselves.'));
 }
 // A delivery person's job
 function jobCard(p) {
@@ -271,9 +284,9 @@ function askedCard(p) {
 // Choosing free delivery, paid delivery or self pickup. The fee and payer are shown before anything is confirmed.
 function choice(p) {
   const id = esc(p.id);
-  if (choosing?.id !== p.id || !p.methods.includes(choosing.method)) return `<div class="acts">${['free', 'paid', 'self'].filter(m => p.methods.includes(m)).map((m, i) => `<button class="${i ? 'alt' : ''}" data-choose="${m}" data-id="${id}">${{ free: 'Free delivery', paid: `Paid delivery ${rs(p.fee)}`, self: 'Self pickup' }[m]}</button>`).join('')}</div>`;
+  if (choosing?.id !== p.id || !p.methods.includes(choosing.method)) return `<div class="acts">${['free', 'paid', 'self', 'buy'].filter(m => p.methods.includes(m)).map((m, i) => `<button class="${i ? 'alt' : ''}" data-choose="${m}" data-id="${id}">${{ free: 'Free delivery', paid: `Paid delivery ${rs(p.fee)}`, self: 'Self pickup', buy: `Buy for ${rs(p.price)}` }[m]}</button>`).join('')}</div>`;
   const m = choosing.method;
-  return `<div class="choose"><p class="tags">${tag(m, p.fee)}</p><p>${{ free: 'A volunteer or NGO brings the food to you. You pay nothing.', paid: `The food is free. The transport fee is <strong>${rs(p.fee)}</strong>, and <strong>${p.payer === 'recipient' ? 'you pay it' : 'the donor pays it'}</strong> directly to the delivery person, in cash or another way you agree.`, self: `You collect the food yourself before ${when(p.by)}. You pay nothing. The pickup address is shown after you confirm.` }[m]}</p>${m === 'self' ? '' : `<p>Deliver to: ${esc(me.place)}, ${esc(me.area)}. <a href="#account">Change</a></p>`}<p>This takes all ${Number(p.qty)} servings.</p><div class="acts"><button data-ask="${m}" data-id="${id}" data-fee="${Number(p.fee)}" data-payer="${esc(p.payer)}">${m === 'self' ? 'Confirm self pickup' : m === 'paid' ? `Confirm paid delivery ${rs(p.fee)}` : 'Confirm free delivery'}</button><button class="alt" data-choose="" data-id="${id}">Back</button></div></div>`;
+  return `<div class="choose"><p class="tags">${tag(m, p)}</p><p>${{ free: 'A volunteer or NGO brings the food to you. You pay nothing.', paid: `The food is free. The transport fee is <strong>${rs(p.fee)}</strong>, and <strong>${p.payer === 'recipient' ? 'you pay it' : 'the donor pays it'}</strong> directly to the delivery person, in cash or another way you agree.`, self: `You collect the food yourself before ${when(p.by)}. You pay nothing. The pickup address is shown after you confirm.`, buy: `You collect the food yourself before ${when(p.by)} and pay <strong>${rs(p.price)}</strong> to the seller then, in cash or another way you agree. Baakki takes no money. The pickup address is shown after you confirm.` }[m]}</p>${byHand(m) ? '' : `<p>Deliver to: ${esc(me.place)}, ${esc(me.area)}. <a href="#account">Change</a></p>`}<p>This takes all ${Number(p.qty)} servings.</p><div class="acts"><button data-ask="${m}" data-id="${id}" data-fee="${Number(p.fee)}" data-payer="${esc(p.payer)}" data-price="${Number(p.price)}">${m === 'self' ? 'Confirm self pickup' : m === 'buy' ? `Reserve, pay ${rs(p.price)} at pickup` : m === 'paid' ? `Confirm paid delivery ${rs(p.fee)}` : 'Confirm free delivery'}</button><button class="alt" data-choose="" data-id="${id}">Back</button></div></div>`;
 }
 /* contribution: everything below is worked out from the ledger and reviews each time, never stored */
 const WEEK = 7 * DAY, sumQty = a => a.reduce((n, x) => n + Number(x.qty), 0), valid = (a, kind) => a.filter(x => x.kind === kind && !x.void);
@@ -300,8 +313,8 @@ const BADGES = {
   donor: [['First Donation', '1 completed donation', c => c.done.length >= 1], ['100 Meals Donated', '100 servings', c => sumQty(c.done) >= 100], ['500 Meals Donated', '500 servings', c => sumQty(c.done) >= 500], ['1000 Meals Donated', '1,000 servings', c => sumQty(c.done) >= 1000], ['Community Food Champion', '50 completed donations and an average of 4.5 stars or more from at least 5 reviews', c => c.done.length >= 50 && c.ratings.length >= 5 && mean(c.ratings, -1) >= 4.5],
     ['Verified Organisation', 'Organisation approved by an admin', c => c.org && c.verified], ['Consistent Donor', 'Organisation with completed donations in 6 of the last 8 weeks', c => c.org && weeks(c.done) >= 6], ['Community Partner', 'Verified organisation with 25 completed donations', c => c.org && c.verified && c.done.length >= 25]]
 };
-// Paid deliveries are left out of a volunteer's score, badges and ranking.
-const contribution = (p, given, carried, ratings) => p.role === 'donor' ? { done: valid(given, 'done'), cancels: [], ratings, org: isOrg(p.category), verified: p.verified }
+// Paid deliveries are left out of a volunteer's score, badges and ranking, and low-price sales out of a donor's.
+const contribution = (p, given, carried, ratings) => p.role === 'donor' ? { done: valid(given, 'done').filter(x => x.method !== 'buy'), cancels: [], ratings: ratings.filter(x => x.method !== 'buy'), org: isOrg(p.category), verified: p.verified }
   : { done: valid(carried, 'done').filter(x => x.method !== 'paid'), cancels: valid(carried, 'cancel').filter(x => x.method !== 'paid'), ratings: ratings.filter(x => x.method !== 'paid'), org: false, verified: p.verified };
 const stars = n => `<span class="star">${n.toFixed(1)} of 5 stars</span>`;
 const BY = { donor: 'A donor', volunteer: 'A delivery person', recipient: 'A recipient' };
@@ -320,22 +333,22 @@ function drawProfile() {
   const { profile: p, given, carried, ratings } = pub;
   if (p === null) return draw('prof', empty('This profile is private, or it does not exist.'));
   if (!p || !given || !carried || !ratings) return draw('prof', empty('Loading…'));
-  const c = contribution(p, given, carried, ratings), donor = p.role === 'donor', done = valid(donor ? given : carried, 'done').sort((a, b) => b.at - a.at), paid = done.filter(x => x.method === 'paid').length;
+  const c = contribution(p, given, carried, ratings), donor = p.role === 'donor', done = (donor ? c.done : valid(carried, 'done')).sort((a, b) => b.at - a.at), paid = done.filter(x => x.method === 'paid').length;
   const parts = SCORE[p.role].map(([n, max, how, of]) => [n, max, of(c) * max]), total = Math.round(parts.reduce((n, x) => n + x[2], 0)), got = BADGES[p.role].filter(b => b[2](c)), all = ratings.sort((a, b) => b.at - a.at), org = donor ? (c.org ? 'org' : 'donor') : 'volunteer';
-  const facts = donor ? [['Food listings offered', valid(given, 'offer').length], ['Successfully completed donations', done.length], ['Servings donated', sumQty(done)]]
+  const facts = donor ? [['Food listings offered', valid(given, 'offer').filter(x => x.method !== 'buy').length], ['Successfully completed donations', done.length], ['Servings donated', sumQty(done)], ...(SELLERS.includes(p.category) ? [['Low-price sales, not in the score', valid(given, 'done').length - done.length]] : [])]
     : [['Delivery requests accepted', valid(carried, 'accept').length], ['Successful free deliveries', c.done.length], ['Servings delivered free', sumQty(c.done)], ['Paid deliveries, not in the score', paid], ['Cancelled deliveries', valid(carried, 'cancel').length], ['Completion rate', done.length + valid(carried, 'cancel').length ? Math.round(done.length / (done.length + valid(carried, 'cancel').length) * 100) + '%' : 'No deliveries yet']];
   draw('prof', `<div class="phead">${avatar(pid, p)}<div><h2 role="heading" aria-level="1">${esc(p.name)}</h2><p>${p.verified ? '<span class="tag yes">Verified</span>' : '<span class="tag">Not verified</span>'} ${esc(CATS[p.role]?.[p.category] || '')}, ${esc(p.area)}</p><p>${all.length ? `${stars(mean(all, -1))} from ${all.length} ${all.length === 1 ? 'review' : 'reviews'}` : 'No reviews yet'}. Member since ${new Date(p.since).toLocaleDateString([], { month: 'long', year: 'numeric' })}.</p>${p.about ? `<p>${esc(p.about)}</p>` : ''}${pid === me?.uid && !p.visible ? '<p><strong>Only you and admins can see this page.</strong> Change this in <a href="#account">Account</a>.</p>' : ''}</div></div>
 <div class="two"><div><h3>Contribution</h3><dl>${rows2(facts)}</dl><div class="badges">${got.map(b => `<span title="${esc(b[1])}">${b[0]}</span>`).join('')}</div></div>
 <div><h3>Contribution score: ${total} of 100</h3>${parts.map(([n, max, v]) => `<div class="part"><span>${n}</span><span>${v.toFixed(v % 1 ? 1 : 0)} of ${max}</span><i style="--w:${v / max * 100}%"></i></div>`).join('')}<p><small><a href="#scores">How this is worked out</a></small></p></div></div>
 <div class="two gap"><div><h3>${donor ? 'Recent donations' : 'Recent deliveries'}</h3><div class="list">${done.slice(0, 10).map(x => `<article class="item"><div class="top"><p>${esc(x.food)}, ${Number(x.qty)} servings</p><span>${new Date(x.at).toLocaleDateString([], { day: 'numeric', month: 'short' })}</span></div></article>`).join('') || empty('Completed handovers will show here.')}</div></div>
-<div><h3>Reviews</h3>${all.length ? `<dl>${rows2(CRIT[org].map((n, i) => [n, mean(all, i).toFixed(1)]))}</dl>` : ''}<div class="list">${all.slice(0, 20).map(x => `<article class="item"><p>${stars(+x.stars.at(-1))} ${BY[x.byRole] || ''}, ${new Date(x.at).toLocaleDateString([], { day: 'numeric', month: 'short' })}${x.method === 'paid' ? ', paid delivery' : ''}</p>${x.text ? `<p>${esc(x.text)}</p>` : ''}${me && !me.needsProfile && !me.blocked && x.by !== me.uid ? `<details id="rr-${esc(x.id)}"><summary>Report this review</summary><div class="acts"><label>Why is it fake or abusive?<input class="keep" id="rw-${esc(x.id)}" data-was="" maxlength="500"></label><button class="alt" data-badreview="${esc(x.id)}">Send to admin</button></div></details>` : ''}</article>`).join('') || empty('Reviews from completed handovers will show here.')}</div></div></div>`);
+<div><h3>Reviews</h3>${all.length ? `<dl>${rows2(CRIT[org].map((n, i) => [n, mean(all, i).toFixed(1)]))}</dl>` : ''}<div class="list">${all.slice(0, 20).map(x => `<article class="item"><p>${stars(+x.stars.at(-1))} ${BY[x.byRole] || ''}, ${new Date(x.at).toLocaleDateString([], { day: 'numeric', month: 'short' })}${x.method === 'paid' ? ', paid delivery' : x.method === 'buy' ? ', low-price sale' : ''}</p>${x.text ? `<p>${esc(x.text)}</p>` : ''}${me && !me.needsProfile && !me.blocked && x.by !== me.uid ? `<details id="rr-${esc(x.id)}"><summary>Report this review</summary><div class="acts"><label>Why is it fake or abusive?<input class="keep" id="rw-${esc(x.id)}" data-was="" maxlength="500"></label><button class="alt" data-badreview="${esc(x.id)}">Send to admin</button></div></details>` : ''}</article>`).join('') || empty('Reviews from completed handovers will show here.')}</div></div></div>`);
 }
 const BOARDS = { volunteer: ['Top volunteers', p => p.role === 'volunteer'], donor: ['Top food donors', p => p.role === 'donor'], restaurant: ['Top restaurants', p => p.category === 'restaurant'], catering: ['Top catering companies', p => p.category === 'catering'], event: ['Top event organisers', p => ['event', 'hall'].includes(p.category)], ngo: ['Top NGOs', p => p.category === 'ngo'] };
 function drawBoard() {
   const { profiles, activity } = pub; if (!profiles || !activity) return draw('board', empty('Loading…'));
   const areas = [...new Map(profiles.map(p => [p.area.trim().toLowerCase(), p.area.trim()])).entries()].sort(), days = +$('lp').value, from = days ? Date.now() - days * DAY : 0, was = $('la').value;
   draw('la', '<option value="">All locations</option>' + areas.map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('')); $('la').value = areas.some(a => a[0] === was) ? was : '';
-  const done = valid(activity, 'done').filter(x => x.at >= from), list = profiles.filter(BOARDS[$('lb').value][1]).filter(p => !$('la').value || p.area.trim().toLowerCase() === $('la').value)
+  const done = valid(activity, 'done').filter(x => x.at >= from && x.method !== 'buy'), list = profiles.filter(BOARDS[$('lb').value][1]).filter(p => !$('la').value || p.area.trim().toLowerCase() === $('la').value)
     .map(p => { const a = done.filter(x => p.role === 'donor' ? x.donorId === p.id : x.volunteerId === p.id && x.method !== 'paid'); return { p, n: a.length, q: sumQty(a) }; }).filter(x => x.n).sort((a, b) => b.q - a.q || b.n - a.n || a.p.name.localeCompare(b.p.name)).slice(0, 50);
   draw('board', list.map(({ p, n, q }) => `<div class="rank"><span class="num">${list.findIndex(x => x.q === q && x.n === n) + 1}</span><div><a href="#p-${esc(p.id)}">${esc(p.name)}</a> ${p.verified ? '<span class="tag yes">Verified</span>' : '<span class="tag">Not verified</span>'}<br><small>${esc(CATS[p.role]?.[p.category] || '')}, ${esc(p.area)}</small></div><div><strong>${q} servings</strong><br><small>${n} ${p.role === 'donor' ? (n === 1 ? 'donation' : 'donations') : n === 1 ? 'delivery' : 'deliveries'}</small></div></div>`).join('') + (activity.length >= 3000 ? '<p><small>Counted from the latest 3,000 records.</small></p>' : '') || empty('No completed handovers for this choice yet. People with a private profile are not listed.'));
 }
@@ -344,26 +357,27 @@ function drawCheck() {
   const done = a.filter(x => x.kind === 'done'), name = id => esc(people.find(u => u.uid === id)?.name || 'Unknown'), why = x => {
     const out = []; if (x.at - x.made < 10 * MIN) out.push('finished within 10 minutes'); if (x.qty >= 500) out.push(`${x.qty} servings`);
     const pair = x.volunteerId ? done.filter(y => y.donorId === x.donorId && y.volunteerId === x.volunteerId && Math.abs(y.at - x.at) < WEEK).length : 0; if (pair >= 5) out.push(`${pair} in a week between the same two people`); return out.join(', '); };
-  draw('acheck', done.map(x => [x, why(x)]).filter(([x, w]) => w || x.void).slice(0, 50).map(([x, w]) => `<article class="item"><div class="top"><p>${esc(x.food)}, ${Number(x.qty)} servings. ${name(x.donorId)}${x.volunteerId ? ' and ' + name(x.volunteerId) : ', self pickup'}</p><span class="${x.void ? 'late' : ''}">${x.void ? 'Left out' : 'Counted'}</span></div><p><small>${w}</small></p><div class="acts"><button class="alt" data-void="${x.void ? '' : '1'}" data-id="${esc(x.id)}">${x.void ? 'Count it again' : 'Leave out'}</button></div></article>`).join('') || empty('Nothing looks unusual.'));
+  draw('acheck', done.map(x => [x, why(x)]).filter(([x, w]) => w || x.void).slice(0, 50).map(([x, w]) => `<article class="item"><div class="top"><p>${esc(x.food)}, ${Number(x.qty)} servings. ${name(x.donorId)}${x.volunteerId ? ' and ' + name(x.volunteerId) : x.method === 'buy' ? ', low-price sale' : ', self pickup'}</p><span class="${x.void ? 'late' : ''}">${x.void ? 'Left out' : 'Counted'}</span></div><p><small>${w}</small></p><div class="acts"><button class="alt" data-void="${x.void ? '' : '1'}" data-id="${esc(x.id)}">${x.void ? 'Count it again' : 'Leave out'}</button></div></article>`).join('') || empty('Nothing looks unusual.'));
 }
 function flagged(id) {
   if (!(id in reviews)) { reviews[id] = null; store.rating(id).then(x => { reviews[id] = x; render(); }, () => {}); }
   const x = reviews[id]; return x ? `<p class="changed">Review: ${stars(+x.stars.at(-1))} ${esc(x.text)} <a href="#p-${esc(x.to)}">See the profile</a></p><div class="acts"><button class="alt" data-hide="${x.hidden ? '' : '1'}" data-id="${esc(id)}">${x.hidden ? 'Put the review back' : 'Remove the review'}</button></div>` : '<p>Loading the review…</p>';
 }
 $('lb').innerHTML = Object.entries(BOARDS).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('');
-$('method').innerHTML = ['volunteer', 'donor'].map(k => `<div><h3>${k === 'donor' ? 'Donors and organisations' : 'Volunteers'}</h3><dl>${SCORE[k].map(([n, max, how]) => `<div><dt><strong>${n}</strong><br><small>${how}</small></dt><dd>${max}</dd></div>`).join('')}<div><dt>Most points possible</dt><dd>${SCORE[k].reduce((n, x) => n + x[1], 0)}</dd></div></dl>${k === 'volunteer' ? '<p><small>Paid deliveries never add to the score, badges or ranking.</small></p>' : ''}<h3 class="gap">Badges</h3><dl>${BADGES[k].map(b => `<div><dt><strong>${b[0]}</strong><br><small>${b[1]}</small></dt></div>`).join('')}</dl></div>`).join('');
+$('method').innerHTML = ['volunteer', 'donor'].map(k => `<div><h3>${k === 'donor' ? 'Donors and organisations' : 'Volunteers'}</h3><dl>${SCORE[k].map(([n, max, how]) => `<div><dt><strong>${n}</strong><br><small>${how}</small></dt><dd>${max}</dd></div>`).join('')}<div><dt>Most points possible</dt><dd>${SCORE[k].reduce((n, x) => n + x[1], 0)}</dd></div></dl>${k === 'volunteer' ? '<p><small>Paid deliveries never add to the score, badges or ranking.</small></p>' : '<p><small>Food sold at a low price never adds to the score, badges or ranking.</small></p>'}<h3 class="gap">Badges</h3><dl>${BADGES[k].map(b => `<div><dt><strong>${b[0]}</strong><br><small>${b[1]}</small></dt></div>`).join('')}</dl></div>`).join('');
 const rows2 = a => a.map(([l, n]) => `<div><dt>${l}</dt><dd>${n}</dd></div>`).join('');
 const counted = () => (store.demo ? posts : [...archive.values()]).filter(p => p.status !== 'removed');
 function deliveryStats() {
   const all = counted(), n = f => all.filter(f).length, done = m => n(p => p.method === m && p.status === 'delivered'), fees = a => a.reduce((t, p) => t + Number(p.charge), 0);
+  const sold = all.filter(p => p.method === 'buy' && p.status === 'collected');
   return rows2([['Self pickups completed', n(p => p.method === 'self' && p.status === 'collected')], ['Free deliveries completed', done('free')], ['Paid deliveries completed', done('paid')], ['Successful deliveries in total', n(p => p.status === 'delivered')],
-    ['Delivery requests waiting', n(p => state(p) === 'requested')], ['Transport fees recorded as paid', rs(fees(all.filter(p => p.method === 'paid' && p.pay === 'paid')))]]);
+    ['Delivery requests waiting', n(p => state(p) === 'requested')], ['Transport fees recorded as paid', rs(fees(all.filter(p => p.method === 'paid' && p.pay === 'paid')))], ['Low-price sales completed', sold.length], ['Servings saved by low-price sales', sumQty(sold)]]);
 }
 function drawImpact() {
-  const all = counted(), of = (...s) => all.filter(p => s.includes(state(p))), sum = a => a.reduce((n, p) => n + Number(p.qty), 0), done = of('delivered');
-  draw('stats', [[sum(done), 'servings delivered', 'Volunteer confirmed delivery'], [sum(of('collected', 'delivered')), 'servings collected', 'Handover confirmed, including self pickup'], [sum(of(...ACTIVE, 'collected', 'delivered')), 'servings donated', 'Not counting cancelled or expired food']].map(([n, l, x]) => `<div><span class="num">${n}</span>${l}<small>${x}</small></div>`).join(''));
+  const all = counted(), of = (...s) => all.filter(p => s.includes(state(p)) && !p.price), ended = s => all.filter(p => state(p) === s).length, sum = a => a.reduce((n, p) => n + Number(p.qty), 0), done = of('delivered');
+  draw('stats', [[sum(done), 'servings delivered', 'Volunteer confirmed delivery'], [sum(of('collected', 'delivered')), 'servings collected', 'Handover confirmed, including self pickup'], [sum(of(...ACTIVE, 'collected', 'delivered')), 'servings donated', 'Not counting cancelled, expired or sold food']].map(([n, l, x]) => `<div><span class="num">${n}</span>${l}<small>${x}</small></div>`).join(''));
   const busy = new Set(all.filter(p => p.volunteerId && p.log.some(e => e.by === p.volunteerId && e.at > Date.now() - 30 * DAY)).map(p => p.volunteerId));
-  draw('counts', [['Total food listings', all.length], ['Expired listings', of('expired').length], ['Cancelled listings', of('cancelled').length], ['Active volunteers, last 30 days', busy.size], ['Verified NGOs', Object.values(verified).filter(v => v.category === 'ngo').length]].map(([l, n]) => `<div><dt>${l}</dt><dd>${n}</dd></div>`).join(''));
+  draw('counts', [['Total food listings', all.length], ['Expired listings', ended('expired')], ['Cancelled listings', ended('cancelled')], ['Active volunteers, last 30 days', busy.size], ['Verified NGOs', Object.values(verified).filter(v => v.category === 'ngo').length]].map(([l, n]) => `<div><dt>${l}</dt><dd>${n}</dd></div>`).join(''));
   draw('dcounts', deliveryStats());
   const by = new Map(); for (const p of of('collected', 'delivered')) { const r = by.get(p.donorId) || { n: 0, name: p.donor }; r.n += Number(p.qty); by.set(p.donorId, r); }
   const rows = [...by.values()].sort((a, b) => b.n - a.n).slice(0, 10);
@@ -376,12 +390,12 @@ function drawImpact() {
 }
 function drawAdmin() {
   const ad = $('ad').value, ap = $('ap').value; draw('astats', deliveryStats());
-  draw('adeliv', posts.filter(p => p.method && (!ad || p.method === ad || (ad === 'wait' && state(p) === 'requested') || (ad === 'due' && p.pay === 'pending' && state(p) !== 'expired'))).slice(0, 100).map(p => `<article class="item">${head(p, status(p))}${chosen(p)}<p>${esc(p.donor)}, ${esc(p.area)}${p.destArea ? ' to ' + esc(p.destArea) : ''}. ${p.volunteer ? 'Delivery: ' + esc(p.volunteer) + '.' : p.method === 'self' ? 'Self pickup.' : 'No delivery person yet.'}</p><details id="log-${esc(p.id)}"><summary>History</summary><ul>${p.log.map(e => `<li>${when(e.at)}: ${HISTORY[e.k] || esc(e.k)}${e.t && e.k !== 'release' ? ', ' + esc(e.t) : ''}</li>`).join('')}</ul></details>${MOVES.paycancel.ok(p, me) ? `<div class="acts">${btn('paycancel', p, 'Mark payment as cancelled', 1, 'Tap again to confirm')}</div>` : ''}</article>`).join('') || empty('No deliveries of this kind yet.'));
+  part1('adeliv', posts.filter(p => p.method && (!ad || p.method === ad || (ad === 'wait' && state(p) === 'requested') || (ad === 'due' && p.pay === 'pending' && state(p) !== 'expired'))), p => `<article class="item">${head(p, status(p))}${chosen(p)}<p>${esc(p.donor)}, ${esc(p.area)}${p.destArea ? ' to ' + esc(p.destArea) : ''}. ${p.volunteer ? 'Delivery: ' + esc(p.volunteer) + '.' : p.method === 'buy' ? 'Low-price sale, pickup.' : p.method === 'self' ? 'Self pickup.' : 'No delivery person yet.'}</p><details id="log-${esc(p.id)}"><summary>History</summary><ul>${p.log.map(e => `<li>${when(e.at)}: ${HISTORY[e.k] || esc(e.k)}${e.t && e.k !== 'release' ? ', ' + esc(e.t) : ''}</li>`).join('')}</ul></details>${MOVES.paycancel.ok(p, me) ? `<div class="acts">${btn('paycancel', p, 'Mark payment as cancelled', 1, 'Tap again to confirm')}</div>` : ''}</article>`, empty('No deliveries of this kind yet.'));
   drawCheck();
   draw('areports', reports.filter(x => x.status === 'open').map(x => `<article class="item"><div class="top"><h3>${esc(x.food)}</h3><span>${when(x.created)}</span></div><p>${esc(x.name)}: ${esc(x.text)}</p>${x.rating ? flagged(x.rating) : ''}<div class="acts"><label>Your answer<input class="keep" id="ans-${esc(x.id)}" data-was="" maxlength="300"></label><button data-answer="${esc(x.id)}">Close report</button></div></article>`).join('') || empty('No open reports.'));
   draw('arequests', requests.filter(r => r.status === 'pending').map(r => `<article class="item"><h3>${esc(r.name)}</h3><p>${esc(CAT[r.category] || '')}. Contact: ${esc(r.contact)}. Registration: ${esc(r.regNo)}.</p><p>${esc(r.about)}</p><div class="acts"><button data-decide="1" data-id="${esc(r.uid)}">Approve</button><label>Reason if rejected<input class="keep" id="why-${esc(r.uid)}" data-was="" maxlength="200"></label><button class="alt" data-decide="" data-id="${esc(r.uid)}">Reject</button></div></article>`).join('') || empty('No requests are waiting.'));
-  draw('aposts', posts.map(p => `<article class="item">${head(p, status(p))}${pic(p)}<p>${who(p.donorId, p.donor)}, ${esc(p.area)}</p>${offers(p)}${facts(p)}${safety(p)}${p.status === 'removed' ? '' : `<div class="acts">${btn('remove', p, 'Remove post', 1, 'Tap again to remove')}</div>`}</article>`).join('') || empty('No posts yet.'));
-  draw('ausers', people.filter(u => !ap || u.role === ap).map(u => `<article class="item"><div class="top"><h3>${esc(u.name)}</h3><span class="${u.blocked ? 'late' : ''}">${u.blocked ? 'Suspended' : ROLE[u.role] || ''}</span></div><p>${badge(u.uid, u.name)} ${esc(CAT[u.category] || '')}</p><p>${esc([u.place, u.area, u.phone].filter(Boolean).join(', '))}</p>${u.uid === me.uid ? '<p>This is you.</p>' : `<div class="acts"><button class="alt" data-block="${u.blocked ? '' : '1'}" data-id="${esc(u.uid)}"${u.blocked ? '' : ' data-sure="Tap again to suspend"'}>${u.blocked ? 'Lift suspension' : 'Suspend'}</button></div>`}</article>`).join('') || empty('No people yet.'));
+  part1('aposts', posts, p => `<article class="item">${head(p, status(p))}${pic(p)}<p>${who(p.donorId, p.donor)}, ${esc(p.area)}</p>${offers(p)}${facts(p)}${safety(p)}${p.status === 'removed' ? '' : `<div class="acts">${btn('remove', p, 'Remove post', 1, 'Tap again to remove')}</div>`}</article>`, empty('No posts yet.'));
+  part1('ausers', people.filter(u => !ap || u.role === ap), u => `<article class="item"><div class="top"><h3>${esc(u.name)}</h3><span class="${u.blocked ? 'late' : ''}">${u.blocked ? 'Suspended' : ROLE[u.role] || ''}</span></div><p>${badge(u.uid, u.name)} ${esc(CAT[u.category] || '')}</p><p>${esc([u.place, u.area, u.phone].filter(Boolean).join(', '))}</p>${u.uid === me.uid ? '<p>This is you.</p>' : `<div class="acts"><button class="alt" data-block="${u.blocked ? '' : '1'}" data-id="${esc(u.uid)}"${u.blocked ? '' : ' data-sure="Tap again to suspend"'}>${u.blocked ? 'Lift suspension' : 'Suspend'}</button></div>`}</article>`, empty('No people yet.'));
 }
 function drawVerify() {
   const ok = verified[me.uid]?.name === me.name, wait = request?.status === 'pending' && request.name === me.name;
@@ -396,7 +410,7 @@ function drawLimits() {
   $('limit').textContent = !s ? 'Choose how the food is stored.' : limits?.[s] > 0 ? `${STORE[s]}: must be collected within ${hours(limits[s])} of cooking. Advice from: ${limits.source}.` : `No time limit is set for ${STORE[s].toLowerCase()} food. This does not mean it stays safe. Follow food safety advice and choose the shortest time you can.`;
 }
 async function getContact(id, which, k) { contacts[k] = null; let c; try { c = await store.contact(id, which); } catch {} contacts[k] = c || undefined; render(); }
-const HISTORY = { post: 'Posted', edit: 'Edited', cancel: 'Cancelled by the donor', request: 'Delivery requested', reserve: 'Reserved for self pickup', unrequest: 'Request cancelled', claim: 'Accepted', eta: 'Arrival time updated', onway: 'On the way', pickup: 'Picked up', release: 'Delivery person cancelled', handover: 'Handed over by the donor', deliver: 'Delivered', received: 'Recipient confirmed', paid: 'Payment received', paycancel: 'Payment cancelled by an admin', remove: 'Removed by an admin' };
+const HISTORY = { post: 'Posted', edit: 'Edited', cancel: 'Cancelled by the donor', request: 'Delivery requested', reserve: 'Reserved for pickup', unrequest: 'Request cancelled', claim: 'Accepted', eta: 'Arrival time updated', onway: 'On the way', pickup: 'Picked up', release: 'Delivery person cancelled', handover: 'Handed over by the donor', deliver: 'Delivered', received: 'Recipient confirmed', paid: 'Payment received', paycancel: 'Payment cancelled by an admin', remove: 'Removed by an admin' };
 async function getPhoto(id, k) { photos[k] = ''; try { photos[k] = await store.photo(id); } catch {} if (photos[k]) render(); }
 async function loadOlder() {
   if (store.demo || older || !posts || posts.length < LIVE) return;
@@ -546,8 +560,8 @@ form('give', async bad => {
   }
   if (!val('allergens')) bad('allergens', 'Enter the allergens, or write "None known".');
   if (!val('prep')) bad('prep', 'Enter where the food was prepared.');
-  const terms = old && old.status !== 'open' ? null : readTerms(bad);
-  for (const s of ['s1', 's2', 's3', 's4']) if (!$(s).checked) bad(s, 'Complete the safety declaration. Do not post food that fails any check.');
+  const terms = old && old.status !== 'open' ? null : readTerms(bad, qty); if (!terms && old.price > MAX_PRICE * qty) bad('qty', tooFew(old));
+  for (const s of ['s1', 's2', 's3', 's4', ...(selling() ? ['s5'] : [])]) if (!$(s).checked) bad(s, 'Complete the safety declaration. Do not post food that fails any check.');
   const set = { food: val('food'), qty, type: $('type').value, cooked, by, storage, allergens: val('allergens'), prep: val('prep'), ...terms };
   if (old) {
     const arg = { set: { ...set, photo: photoNew ? !!photo : old.photo } }; if (photoNew && (photo || old.photo)) arg.photo = photo;
@@ -557,22 +571,34 @@ form('give', async bad => {
   }
   await store.create({ category: me.category, area: me.area, lat: about(me.lat), lng: about(me.lng), ...set, ...NOTASKED, hygienic: true, declared: true, photo: !!photo, created: n,
     status: 'open', ...NOBODY, rev: 0, confirmed: false, log: [{ k: 'post', by: me.uid, at: n, t: '' }] }, { phone: me.phone, place: me.place }, photo);
-  clearGive(); toast('Food posted. Volunteers can see it now.');
+  clearGive(); toast(set.price ? 'Food posted. People can see it and its price now.' : 'Food posted. Volunteers can see it now.');
 });
-function readTerms(bad) {
+const tooFew = p => `The price is ${rs(p.price)}, so there must be at least ${Math.ceil(p.price / MAX_PRICE)} servings. The highest price is ${rs(MAX_PRICE)} for each serving.`;
+function readTerms(bad, qty) {
+  if (selling()) {
+    const price = Number(val('price')); if (!Number.isInteger(price) || price < 1) bad('price', 'Enter the price in whole rupees. To give the food away, choose "Give it free".');
+    if (price > MAX_PRICE * qty) bad('price', `The highest price for ${qty} ${qty === 1 ? 'serving' : 'servings'} is ${rs(MAX_PRICE * qty)}, which is ${rs(MAX_PRICE)} each.`);
+    return { methods: ['buy'], fee: 0, payer: '', maxKm: 0, dnote: '', price };
+  }
   const methods = ['free', 'paid', 'self'].filter(m => $('m' + m).checked), paid = methods.includes('paid');
   if (!methods.length) bad('mfree', 'Choose at least one collection method.');
-  if (!paid) return { methods, fee: 0, payer: '', maxKm: 0, dnote: '' };
+  if (!paid) return { methods, fee: 0, payer: '', maxKm: 0, dnote: '', price: 0 };
   const fee = Number(val('fee')), maxKm = Number(val('maxkm') || 0);
   if (!Number.isInteger(fee) || fee < 1 || fee > MAX_FEE) bad('fee', `Enter the delivery fee in whole rupees, from 1 to ${MAX_FEE}. For no charge, choose free delivery.`);
   if (!$('payer').value) bad('payer', 'Choose who pays the delivery fee.');
   if (!Number.isInteger(maxKm) || maxKm < 0 || maxKm > 100 || !$('maxkm').validity.valid) bad('maxkm', 'Enter the maximum distance as a whole number from 1 to 100, or leave it empty.');
   if (maxKm && me.lat == null) bad('maxkm', 'Add your map location in Account first, so distances can be checked.');
-  return { methods, fee, payer: $('payer').value, maxKm, dnote: val('dnote') };
+  return { methods, fee, payer: $('payer').value, maxKm, dnote: val('dnote'), price: 0 };
 }
-const showPaid = () => { $('paidbox').hidden = !$('mpaid').checked; };
-$('mpaid').onchange = showPaid;
-function lockTerms(on) { $('fixed').hidden = !on; $('collection').querySelectorAll('input,select').forEach(e => e.disabled = on); }
+const selling = () => $('psell').checked && SELLERS.includes(me?.category);
+function showPaid() {
+  const s = selling(), n = +$('qty').value, x = +$('price').value; $('pricing').hidden = !SELLERS.includes(me?.category);
+  $('paidbox').hidden = !$('mpaid').checked; $('collection').hidden = s; $('pricebox').hidden = $('s5box').hidden = !s;
+  $('perone').textContent = n > 0 && x > 0 ? `That is ${each({ price: x, qty: n })} for each serving. The highest is ${rs(MAX_PRICE)}.` : `The highest is ${rs(MAX_PRICE)} for each serving.`;
+}
+for (const i of ['mpaid', 'pgive', 'psell', 'qty', 'price']) $(i).addEventListener('input', showPaid);
+function lockTerms(on, edit = on) { $('fixed').hidden = !on; $('price').disabled = on; $('collection').querySelectorAll('input,select').forEach(e => e.disabled = on); for (const i of ['pgive', 'psell']) $(i).disabled = edit; } // free food cannot become a sale later
+const setTerms = p => { $(p.price ? 'psell' : 'pgive').checked = true; $('price').value = p.price || ''; };
 function clearGive() { $('give').reset(); lockTerms(false); showPaid(); setPhoto(''); photoNew = false; dayTouched = false; $('cday').value = ymd(new Date()); drawLimits(); }
 async function startEdit(id) {
   const p = posts.find(x => x.id === id); if (!p || !MOVES.edit.ok(p, me)) return toast('This listing can no longer be edited.');
@@ -580,7 +606,7 @@ async function startEdit(id) {
   $('within').insertAdjacentHTML('afterbegin', `<option value="keep">Keep ${when(p.by)}</option>`); $('within').value = 'keep';
   for (const k of ['food', 'qty', 'type', 'storage', 'allergens', 'prep']) $(k).value = p[k];
   for (const m of ['free', 'paid', 'self']) $('m' + m).checked = p.methods.includes(m);
-  $('fee').value = p.fee || ''; $('payer').value = p.payer; $('maxkm').value = p.maxKm || ''; $('dnote').value = p.dnote; showPaid(); lockTerms(p.status !== 'open');
+  $('fee').value = p.fee || ''; $('payer').value = p.payer; $('maxkm').value = p.maxKm || ''; $('dnote').value = p.dnote; setTerms(p); showPaid(); lockTerms(p.status !== 'open', true);
   const d = new Date(p.cooked); $('cday').value = ymd(d); $('cooked').value = hhmm(d); dayTouched = true; drawLimits();
   $('v-give').scrollIntoView(); $('food').focus({ preventScroll: true });
   if (p.photo) { const x = photos[id + '/' + p.rev] || await store.photo(id).catch(() => ''); if (editing === id && !photoNew) setPhoto(x); }
@@ -590,7 +616,7 @@ function postAgain(id) {
   const p = posts.find(x => x.id === id); if (!p) return; stopEdit();
   for (const k of ['food', 'qty', 'type', 'storage', 'allergens', 'prep']) $(k).value = p[k] === 'Not recorded' ? '' : p[k];
   for (const m of ['free', 'paid', 'self']) $('m' + m).checked = p.methods.includes(m);
-  $('fee').value = p.fee || ''; $('payer').value = p.payer; $('maxkm').value = p.maxKm || ''; $('dnote').value = p.dnote; showPaid(); $('cooked').value = ''; drawLimits();
+  $('fee').value = p.fee || ''; $('payer').value = p.payer; $('maxkm').value = p.maxKm || ''; $('dnote').value = p.dnote; setTerms(p); showPaid(); $('cooked').value = ''; drawLimits();
   $('v-give').scrollIntoView(); $('cooked').focus({ preventScroll: true }); toast('Details copied. Enter when this food was cooked, check everything, then post.');
 }
 function stopEdit() { editing = null; $('ghead').textContent = 'Post extra food'; $('gbtn').textContent = 'Post food'; $('stopedit').hidden = true; $('within').querySelector('[value=keep]')?.remove(); $('give').querySelector('.err').textContent = ''; clearGive(); }
@@ -614,13 +640,14 @@ async function press(b, d) {
   if ('geo' in d) return locate(d.geo);
   if (d.edit) return startEdit(d.edit);
   if (d.again) return postAgain(d.again);
+  if (d.more) { shownParts[d.more] = (shownParts[d.more] || 1) + 1; return render(); }
   if ('csv' in d) return saveRecords();
   if ('leave' in d) return leave();
   if (d.demo) { await store.demoSignin(d.demo); if (d.demo === 'a1') location.hash = 'admin'; return; }
   if (d.qty) {
     const e = $('qty-' + d.qty), qty = Number(e.value), p = posts.find(x => x.id === d.qty);
     if (!Number.isInteger(qty) || qty < 1 || qty > 5000) throw Error('Enter servings as a whole number from 1 to 5000. To stop giving, cancel the listing.');
-    if (qty === p.qty) throw Error('Change the number of servings first.');
+    if (qty === p.qty) throw Error('Change the number of servings first.'); if (p.price > MAX_PRICE * qty) throw Error(tooFew(p));
     e.dataset.was = e.value; await store.move(d.qty, 'edit', { set: { qty } }); return toast(p.status !== 'open' ? 'Servings updated. The people involved have been alerted.' : 'Servings updated.');
   }
   if (d.eta) {
@@ -638,7 +665,8 @@ async function press(b, d) {
       if (p.maxKm && p.lat != null && far == null) throw Error(`This donor delivers up to ${p.maxKm} km. Add your map location in Account so the distance can be checked.`);
       if (p.maxKm && far > p.maxKm + 1.4) throw Error(`This donor delivers up to ${p.maxKm} km, and you are about ${Math.round(far)} km away.`);
     }
-    const action = m === 'self' ? 'reserve' : 'request'; await store.move(id, action, { method: m, fee: p.fee, payer: p.payer, dest: { uid: me.uid, name: me.name, phone: me.phone, place: m === 'self' ? '' : me.place } });
+    if (m === 'buy' && p.price !== +d.price) throw Error('The seller changed the price. Please check it again.');
+    const action = byHand(m) ? 'reserve' : 'request'; await store.move(id, action, { method: m, fee: p.fee, payer: p.payer, price: p.price, dest: { uid: me.uid, name: me.name, phone: me.phone, place: byHand(m) ? '' : me.place } });
     choosing = null; render(); toast(MOVES[action].say); $('v-collect').scrollIntoView(); return;
   }
   if (d.rate) {
@@ -675,7 +703,7 @@ function saveRecords() {
   const mine = counted().filter(p => me.admin || donorOf(p, me) || holder(p, me) || asker(p, me)).sort((a, b) => b.created - a.created); if (!mine.length) throw Error('There are no records yet.');
   const stamp = t => ymd(new Date(t)) + ' ' + hhmm(new Date(t)), cell = v => { const s = String(v ?? ''); return '"' + (/^[=+\-@\t\r]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"'; };
   const cols = [['Posted', p => stamp(p.created)], ['Food', p => p.food], ['Type', p => p.type === 'non' ? 'Non-veg' : 'Veg'], ['Servings', p => p.qty], ['Cooked', p => stamp(p.cooked)], ['Collect before', p => stamp(p.by)], ['Storage', p => STORE[p.storage] || ''], ['Allergens', p => p.allergens], ['Prepared at', p => p.prep],
-    ['Donor', p => p.donor], ['Donor area', p => p.area], ['Going to', p => p.destArea], ['Method', p => ({ free: 'Free delivery', paid: 'Paid delivery', self: 'Self pickup' })[p.method] || ''], ['Delivery person', p => p.volunteer], ['Status', p => LABEL[state(p)]], ['Transport fee (Rs)', p => p.charge || 0], ['Payment', p => PAY[p.pay] || '']];
+    ['Donor', p => p.donor], ['Donor area', p => p.area], ['Going to', p => p.destArea], ['Method', p => ({ free: 'Free delivery', paid: 'Paid delivery', self: 'Self pickup', buy: 'Low-price sale' })[p.method] || ''], ['Delivery person', p => p.volunteer], ['Status', p => LABEL[state(p)]], ['Food price (Rs)', p => p.price || 0], ['Transport fee (Rs)', p => p.charge || 0], ['Payment', p => PAY[p.pay] || '']];
   const text = '\ufeff' + [cols.map(c => cell(c[0])), ...mine.map(p => cols.map(c => cell(c[1](p))))].map(r => r.join(',')).join('\r\n'), a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' })); a.download = `baakki-records-${ymd(new Date())}.csv`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   toast(`${mine.length} ${mine.length === 1 ? 'record' : 'records'} saved to your downloads.`);
@@ -684,7 +712,7 @@ function saveRecords() {
 async function leave() {
   if (me.admin) throw Error('An admin account cannot be deleted here. Remove it in the Firebase console.');
   if (!posts) throw Error('Still loading. Try again in a moment.');
-  if (posts.some(p => (donorOf(p, me) && ACTIVE.includes(state(p))) || (asker(p, me) && (['requested', 'reserved', ...TAKEN].includes(state(p)) || (p.status === 'collected' && p.method !== 'self'))) || (holder(p, me) && [...TAKEN, 'collected'].includes(state(p))))) throw Error('Finish or cancel your open listings, requests and pickups first.');
+  if (posts.some(p => (donorOf(p, me) && ACTIVE.includes(state(p))) || (asker(p, me) && (['requested', 'reserved', ...TAKEN].includes(state(p)) || (p.status === 'collected' && !byHand(p.method)))) || (holder(p, me) && [...TAKEN, 'collected'].includes(state(p))))) throw Error('Finish or cancel your open listings, requests and pickups first.');
   if (!store.demo && !$('lvpass').value) { $('lvpass').focus(); throw Error('Enter your password to delete the account.'); }
   await store.leave($('lvpass').value); $('lvpass').value = ''; location.hash = 'home'; toast('Your account is deleted.');
 }
@@ -703,7 +731,7 @@ function locate(i) {
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset;
-  if (!['do', 'demo', 'block', 'geo', 'edit', 'qty', 'eta', 'decide', 'choose', 'ask', 'skip', 'report', 'answer', 'rate', 'badreview', 'hide', 'void', 'again', 'csv', 'leave'].some(k => k in d)) return;
+  if (!['do', 'demo', 'block', 'geo', 'edit', 'qty', 'eta', 'decide', 'choose', 'ask', 'skip', 'report', 'answer', 'rate', 'badreview', 'hide', 'void', 'again', 'more', 'csv', 'leave'].some(k => k in d)) return;
   if (d.sure) { const [t, q] = [b.textContent, d.sure]; b.textContent = q; delete b.dataset.sure; setTimeout(() => { b.textContent = t; b.dataset.sure = q; }, 5000); return; } // ask once more before a step that cannot be undone
   b.disabled = true;
   try { await press(b, d); } catch (x) { toast(x.message); } finally { b.disabled = false; }

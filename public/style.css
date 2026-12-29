@@ -40,8 +40,8 @@ section{scroll-margin-top:84px}
 #v-home{padding-top:16px}
 .steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin:28px 0 0;list-style:none;padding:0}
 .steps li{background:var(--card);border-radius:20px;overflow:hidden;box-shadow:var(--lift);padding-bottom:26px}
-.steps svg{width:100%;height:220px;padding:18px 0 10px;display:block;background:#f6c62f;margin-bottom:22px}
-.steps li:nth-child(2) svg{background:#d9ebc4}.steps li:nth-child(3) svg{background:#0f4526}
+.steps{counter-reset:s}.steps li{counter-increment:s;position:relative}.steps li::before{content:counter(s);position:absolute;top:16px;left:16px;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--gold);color:#10231a;font:800 22px/1 "Baloo Chettan 2",sans-serif}
+.steps img{width:100%;height:auto;aspect-ratio:880/757;object-fit:cover;display:block;margin-bottom:22px}
 .steps h3,.steps p{padding-inline:24px}.steps h3{margin-bottom:8px}.steps p{color:var(--soft)}
 .safe{margin-top:80px;margin-bottom:-72px;padding-block:72px;background:var(--gold);color:#10231a;border-image:conic-gradient(var(--gold) 0 0) fill 0/0/0 100vmax;display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:32px 64px}
 .safe h2{font-size:clamp(32px,4.4vw,52px);letter-spacing:-.03em}
@@ -109,7 +109,7 @@ legend{float:left;font-weight:700;font-size:19px;padding:0}
 .empty{padding:36px 24px;color:var(--soft);border:1.5px dashed light-dark(#b9c7b8,#3b5546);border-radius:20px;text-align:center;grid-column:1/-1}
 .tags{display:flex;flex-wrap:wrap;gap:8px;margin:0}
 .m,.tag{display:inline-block;font-size:14px;font-weight:600;line-height:1.3;white-space:nowrap;border-radius:99px}
-.m{padding:5px 12px;background:#14532d;color:#fff}.m.paid{background:var(--gold);color:#10231a}.m.self{background:light-dark(#dfe9d8,#33503f);color:var(--ink)}
+.m{padding:5px 12px;background:#14532d;color:#fff}.m.paid{background:var(--gold);color:#10231a}.m.buy{background:light-dark(#8f2f12,#f0a27e);color:light-dark(#fff,#2a0d04)}.m.self{background:light-dark(#dfe9d8,#33503f);color:var(--ink)}
 .tag{padding:2px 10px;border:1.5px solid light-dark(#9fb0a4,#5b7565);color:var(--soft)}
 .tag.yes{background:#1a6b39;border-color:#1a6b39;color:#fff}
 .tag.yes::before{content:"";display:inline-block;width:5px;height:9px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg);margin:0 7px 2px 2px}
@@ -154,6 +154,7 @@ dl{margin:14px 0 0}dl div{display:flex;justify-content:space-between;gap:16px;bo
 
 .btn{display:inline-flex;align-items:center;font:600 17px/1.2 var(--body);min-height:48px;padding:11px 22px;border-radius:99px;border:1.5px solid light-dark(#14532d66,#f6c62f80);color:var(--act);text-decoration:none}.btn:hover{background:light-dark(#14532d0f,#f6c62f1a)}
 .weeks{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:clamp(4px,1vw,14px);height:230px;margin:22px 0 14px}.weeks div{display:grid;grid-template-rows:auto minmax(0,1fr) 40px;text-align:center;gap:6px}.weeks i{align-self:end;background:var(--gold);border-radius:8px 8px 0 0}.weeks span{font-size:14px;line-height:1.2;color:var(--soft);border-top:1.5px solid var(--line);padding-top:6px}
+.more{text-align:center;grid-column:1/-1;margin:6px 0}
 .skip{position:absolute;left:16px;top:-80px;z-index:6;background:var(--gold);color:#10231a;font-weight:700;padding:12px 20px;border-radius:0 0 14px 14px}.skip:focus{top:0}
 #main:focus{outline:none}
 #offline{background:#b3261e;color:#fff;font-weight:600;text-align:center;padding:10px 16px}
@@ -169,7 +170,7 @@ footer .acts{margin-top:18px}footer button.alt{color:#fff;border-color:#ffffff66
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);width:max-content;max-width:min(560px,calc(100% - 32px));background:#10231a;color:#fff;box-shadow:0 0 0 1.5px #f6c62f,0 18px 40px -12px #000a;padding:14px 22px;border-radius:16px;z-index:5;font-weight:500}
 
 @media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}.steps{grid-template-columns:minmax(0,1fr)}.safe{grid-template-columns:minmax(0,1fr);padding-block:52px}
-.steps li{display:grid;grid-template-columns:minmax(0,40%) minmax(0,1fr);grid-template-rows:auto 1fr;padding:0}.steps svg{grid-row:1/3;height:100%;min-height:170px;margin:0}.steps h3{padding-top:24px}.steps p{padding-bottom:24px}}
+.steps li{display:grid;grid-template-columns:minmax(0,40%) minmax(0,1fr);grid-template-rows:auto 1fr;padding:0}.steps img{grid-row:1/3;height:100%;min-height:200px;aspect-ratio:auto;margin:0}.steps h3{padding-top:24px}.steps p{padding-bottom:24px}}
 @media(max-width:700px){header .in{grid-template-columns:minmax(0,1fr);padding-block:36px 24px;min-height:0;gap:20px}header p{font-size:18px;margin-top:16px}header .acts{margin-top:24px}header .sadya{width:calc(100% + 60px)}
 .stats{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px 20px;font-size:17px;align-items:start}.stats div:first-child{grid-column:1/-1}
 main{padding-block:32px 56px}.safe{margin-bottom:-56px}#v-impact>.stats{padding-bottom:44px;margin-bottom:36px}
@@ -177,6 +178,6 @@ main{padding-block:32px 56px}.safe{margin-bottom:-56px}#v-impact>.stats{padding-
 .rank{grid-template-columns:44px minmax(0,1fr) auto;gap:12px;padding:14px}.rank .num{width:42px;height:42px;font-size:21px}.rank a,.rank strong{font-size:17px}}
 @media(max-width:600px){.pair:has(.time),.three{grid-template-columns:minmax(0,1fr)}.bar{grid-template-columns:repeat(2,minmax(0,1fr))}.bar label:first-child{grid-column:1/-1}#paidbox{padding-left:0}
 nav{top:-54px}nav .in{flex-wrap:wrap;justify-content:space-between;gap:0;padding-bottom:8px}.brand{flex:0 0 100%;min-height:54px!important}nav a{padding:10px 11px;font-size:16px}nav .in:has(:nth-child(6)) a:not(.brand){padding-inline:6px;font-size:15px}
-.steps li{grid-template-columns:minmax(0,1fr)}.steps svg{grid-row:auto;height:170px;min-height:0}.steps h3{padding-top:20px}
+.steps li{grid-template-columns:minmax(0,1fr)}.steps img{grid-row:auto;height:auto;aspect-ratio:4/3;min-height:0}.steps h3{padding-top:20px}
 .spec{gap:2px 14px;font-size:16px}.spec .big{min-width:84px;padding-right:14px}.spec .big b{font-size:40px}#v-collect .item .acts button{flex:1 1 auto}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

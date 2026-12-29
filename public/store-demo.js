@@ -14,6 +14,7 @@ window.makeDemoStore = function (MOVES, ledger) {
       d2: U('Sample Wedding Hall', 'donor', 'hall', 'Ollur', 'Market Junction, Ollur', '555 0102', 10.478, 76.241),
       d3: U('Sample Bakery', 'donor', 'bakery', 'Ayyanthole', 'Temple Road, Ayyanthole', '555 0103', 10.529, 76.189),
       d4: U('Sample Family', 'donor', 'individual', 'Viyyur', 'House 12, Lake Lane, Viyyur', '555 0106', 10.56, 76.22),
+      d5: U('Sample Restaurant', 'donor', 'restaurant', 'Thrissur town', 'Round South, Thrissur', '555 0110', 10.523, 76.216),
       v1: U('Sample Volunteer', 'volunteer', 'person', 'Thrissur town', '', '555 0104', 10.525, 76.214),
       v2: U('Sample Food Rescue', 'volunteer', 'ngo', 'Thrissur town', '', '555 0107', 10.52, 76.21),
       c1: U('Sample Rider', 'volunteer', 'courier', 'Thrissur town', '', '555 0108', 10.522, 76.215),
@@ -25,16 +26,17 @@ window.makeDemoStore = function (MOVES, ledger) {
       if (v) log.push({ k: 'claim', by: v, at, t: users[v].name }, { k: 'handover', by: d, at, t: '' }, { k: 'deliver', by: v, at, t: '' });
       return { id: id(), donorId: d, donor: u.name, category: u.category, area: u.area, lat: Math.round(u.lat * 100) / 100, lng: Math.round(u.lng * 100) / 100, food, qty, type,
         cooked: at, by: n + left * MIN, storage, allergens, prep: own ? 'Home kitchen' : 'Own kitchen', hygienic: true, declared: true, photo: '', created: at,
-        status, volunteerId: v || '', volunteer: v ? users[v].name : '', eta: 0, rev: 0, log, phone: u.phone, address: u.place, ...NOTASKED, method: v ? 'free' : '', methods: ['free'], fee: 0, payer: '', maxKm: 0, dnote: '' };
+        status, volunteerId: v || '', volunteer: v ? users[v].name : '', eta: 0, rev: 0, log, phone: u.phone, address: u.place, ...NOTASKED, method: v ? 'free' : '', methods: ['free'], fee: 0, payer: '', maxKm: 0, dnote: '', price: 0 };
     };
     const offer = (x, methods, fee, payer) => Object.assign(x, { methods, fee: fee || 0, payer: payer || '', maxKm: fee ? 15 : 0, dnote: fee ? 'Call from the gate.' : '' });
     const ask = (x, method) => { x.log.push({ k: 'request', by: 'r1', at: x.created, t: 'Mannuthy' }); return Object.assign(x, { status: 'requested', method, recipientId: 'r1', destArea: 'Mannuthy', destLat: 10.53, destLng: 76.27, charge: method === 'paid' ? x.fee : 0, pay: method === 'paid' ? 'pending' : '', dest: { uid: 'r1', name: users.r1.name, phone: users.r1.phone, place: users.r1.place } }); };
+    const sales = f => [Object.assign(f('d5', 'Meals with fish curry', 4, 'non', 45, 110, 'hot', 'Fish', 'open'), { methods: ['buy'], price: 120 }), Object.assign(f('d5', 'Porotta and vegetable kurma', 2, 'veg', 25, 85, 'hot', 'Wheat, nuts', 'open'), { methods: ['buy'], price: 50 })];
     const d = { users, reports: [], settings: NOLIMIT, verified: { d1: { name: users.d1.name, category: 'hostel', at: n } },
       requests: { v2: { name: users.v2.name, category: 'ngo', contact: 'Sample Coordinator', regNo: 'SAMPLE-001', about: 'Collects extra food in the town every evening.', status: 'pending', reason: '', created: n, decided: 0 } },
       posts: [
         offer(p('d1', 'Rice, sambar and thoran', 35, 'veg', 60, 95, 'hot', 'None known', 'open'), ['free', 'self']), offer(p('d2', 'Chicken biriyani', 60, 'non', 50, 50, 'hot', 'Dairy, nuts', 'open'), ['free', 'paid', 'self'], 80, 'recipient'),
         ask(offer(p('d2', 'Vegetable pulao', 30, 'veg', 40, 80, 'hot', 'Nuts', 'open'), ['paid'], 60, 'donor'), 'paid'), ask(p('d1', 'Kanji and payar', 20, 'veg', 35, 100, 'hot', 'None known', 'open'), 'free'),
-        p('d3', 'Bread and buns', 18, 'veg', 90, 150, 'room', 'Wheat, dairy, eggs', 'open'), p('d4', 'Chapati and kadala curry', 8, 'veg', 30, 70, 'room', 'Wheat', 'open'),
+        p('d3', 'Bread and buns', 18, 'veg', 90, 150, 'room', 'Wheat, dairy, eggs', 'open'), p('d4', 'Chapati and kadala curry', 8, 'veg', 30, 70, 'room', 'Wheat', 'open'), ...sales(p),
         p('d2', 'Sadya items', 80, 'veg', 300, -120, 'hot', 'Dairy, nuts', 'delivered', 'v1'), p('d1', 'Idli and chutney', 25, 'veg', 400, -200, 'room', 'None known', 'delivered', 'v1'),
         p('d3', 'Fruit cake', 12, 'veg', 500, -300, 'cold', 'Wheat, eggs, dairy', 'open')] };
     d.verified = { d1: d.verified.d1 }; publish(d, true);
@@ -49,7 +51,7 @@ window.makeDemoStore = function (MOVES, ledger) {
     for (const [i, u] of Object.entries(d.users)) if (u.role !== 'recipient' && !d.profiles[i]) d.profiles[i] = { name: u.name, role: u.role, category: u.category, area: u.area, about: '', visible: visible && !u.admin, verified: !!d.verified[i], off: !!u.blocked, since: u.created, avatar: 0 };
     for (const p of d.posts) {
       const line = (kind, x = {}) => d.activity.push({ id: kind + '-' + p.id, kind, post: p.id, donorId: p.donorId, volunteerId: '', method: '', qty: p.qty, food: p.food, made: p.created, at: p.created, void: false, ...x });
-      p.confirmed = p.status === 'delivered'; line('offer'); if (p.volunteerId) line('accept', { volunteerId: p.volunteerId, method: p.method }); if (p.confirmed) line('done', { volunteerId: p.volunteerId, method: p.method, at: Math.min(p.by, Date.now()) });
+      p.confirmed = p.status === 'delivered'; line('offer', { method: p.price ? 'buy' : '' }); if (p.volunteerId) line('accept', { volunteerId: p.volunteerId, method: p.method }); if (p.confirmed) line('done', { volunteerId: p.volunteerId, method: p.method, at: Math.min(p.by, Date.now()) });
     }
     return d;
   }
@@ -63,7 +65,9 @@ window.makeDemoStore = function (MOVES, ledger) {
   }
   const read = k => { try { const d = JSON.parse(localStorage.getItem(k)); return d && d.users && Array.isArray(d.posts) ? d : null; } catch { return null; } };
   function load() {
-    const d = read(KEY); if (d) return mem = d;
+    const d = read(KEY);
+    if (d?.users.d1 && !d.users.d5 && d.users.a1) { const s = sample(); d.users.d5 = s.users.d5; d.profiles.d5 = s.profiles.d5; const add = s.posts.filter(p => p.donorId === 'd5'); d.posts.push(...add); d.activity.push(...s.activity.filter(a => a.donorId === 'd5')); save(d); } // demo data saved before the sample restaurant existed
+    if (d) return mem = d;
     if (!mem) { const old = read(OLD); save(old ? migrate(old) : sample()); }
     return mem;
   }

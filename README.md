@@ -1,6 +1,6 @@
 # Baakki food share
 
-Website where restaurants, hostels, halls and families give away extra food. It travels by free delivery, paid delivery (transport fee only) or self pickup. The food is always free. Plain HTML, CSS and JavaScript, with Firebase for sign-in and data.
+Website where restaurants, hostels, halls and families give away extra food. It travels by free delivery, paid delivery (transport fee only) or self pickup. Restaurants, hotels, bakeries and caterers can also sell extra food at a low price, for pickup. Plain HTML, CSS and JavaScript, with Firebase for sign-in and data.
 
 Open `public/index.html` to try it. While `public/config.js` is `null` it runs in demo mode with sample accounts, saved only in that browser.
 
@@ -19,6 +19,9 @@ Create a normal account on the site. In Authentication > Users copy its User UID
 
 ## Food safety limits
 No time limit is built in. An admin can set one for each kind of storage under Admin > Food safety limits, with the name of the authority who advised it.
+
+## Low-price food
+Only restaurants, hotels, bakeries and catering services can sell. The price is for the whole listing, at most ₹50 a serving (`MAX_PRICE` in `public/app.js`, and the same number in `firestore.rules`). ₹50 is this site's own choice, not an official figure. The buyer collects the food and pays the seller directly; the site handles no money. Sellers tick a box to say they have an FSSAI licence or registration, but the site does not check it. Free food is always listed first, and sales never count as donations, points, badges or ranking.
 
 ## Contribution score
 The full method is on the site under "How scores work". It is generated from `SCORE` and `BADGES` in `public/app.js`, so the page and the sums always match.

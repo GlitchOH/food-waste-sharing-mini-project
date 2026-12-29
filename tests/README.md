@@ -19,6 +19,8 @@ The first run downloads the local Firebase. To run only some tests: `npm test --
 | `flow` | A free pickup from sign-up to delivered; two volunteers accepting at the same moment |
 | `rules` | What the database must refuse, verification, safety limits, suspension |
 | `delivery` | Self pickup, free delivery, paid delivery, payment records |
+| `sale` | Low-price food: who can sell, price limit, price changes, counted apart from donations |
+| `chaos` | Eight people pressing random buttons at once; every record must still add up |
 | `profiles` | Public profiles, reviews, what stays private |
 | `scores` | Contribution score, badges, leaderboards, suspicious handovers |
 | `extras` | WhatsApp sharing, ending soon alerts, posting again, records, deleting an account |
