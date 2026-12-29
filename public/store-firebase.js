@@ -63,13 +63,16 @@ window.makeFirebaseStore = async function (config, MOVES, ledger) {
         F.onSnapshot(F.query(F.collection(db, 'activity'), F.orderBy('at', 'desc'), F.limit(3000)), s => cb({ activity: rows(s) }), err)];
       return () => off.forEach(f => f());
     },
-    watchMeta(cb, bad, admin) {
+    watchMeta(cb, bad, admin, role) {
       const err = e => bad(plain(e)), me = auth.currentUser.uid, all = s => Object.fromEntries(s.docs.map(d => [d.id, d.data()]));
       const off = [F.onSnapshot(F.collection(db, 'verified'), s => cb({ verified: all(s) }), err), F.onSnapshot(F.doc(db, 'verifications', me), s => cb({ request: s.data() || null }), err),
         F.onSnapshot(F.query(F.collection(db, 'ratings'), F.where('by', '==', me)), s => cb({ rated: s.docs.map(d => d.id) }), err),
         F.onSnapshot(F.doc(db, 'profiles', me), s => cb({ profile: s.data() || null }), err)];
       const list = q => F.onSnapshot(q, s => cb({ reports: s.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => b.created - a.created) }), err), R = F.collection(db, 'reports');
       off.push(list(admin ? F.query(R, F.orderBy('created', 'desc'), F.limit(100)) : F.query(R, F.where('by', '==', me), F.limit(50))));
+      const needs = s => cb({ needs: s.docs.map(d => ({ ...d.data(), id: d.id })) });
+      if (role === 'donor') off.push(F.onSnapshot(F.query(F.collection(db, 'needs'), F.where('until', '>', Date.now()), F.limit(200)), needs, err));
+      if (role === 'recipient') off.push(F.onSnapshot(F.doc(db, 'needs', me), d => needs({ docs: d.exists() ? [d] : [] }), err));
       if (admin) off.push(F.onSnapshot(F.query(F.collection(db, 'verifications'), F.orderBy('created', 'desc'), F.limit(100)), s => cb({ requests: s.docs.map(d => ({ ...d.data(), uid: d.id })) }), err));
       return () => off.forEach(f => f());
     },
@@ -108,6 +111,8 @@ window.makeFirebaseStore = async function (config, MOVES, ledger) {
         await b.commit();
       },
       skip: ids => F.updateDoc(F.doc(db, 'users', need().uid), { skipped: ids }),
+      need: x => F.setDoc(F.doc(db, 'needs', need().uid), x),
+      unneed: () => F.deleteDoc(F.doc(db, 'needs', need().uid)),
       report: r => F.addDoc(F.collection(db, 'reports'), r),
       closeReport: (id, note) => F.updateDoc(F.doc(db, 'reports', id), { status: 'closed', note, closed: Date.now() }),
       // Counted by the server: three small reads, however many records there are.
@@ -124,7 +129,7 @@ window.makeFirebaseStore = async function (config, MOVES, ledger) {
         for (let i = 0; i < gone.length; i += 20) await Promise.all(gone.slice(i, i + 20).map(r => F.deleteDoc(r)));
         stop?.(); stop = null; me = null; tell(null); // stop listening before the profile goes
         try {
-          const b = F.writeBatch(db); for (const c of ['avatars', 'verifications', 'verified', 'profiles', 'users']) b.delete(F.doc(db, c, u.uid));
+          const b = F.writeBatch(db); for (const c of ['avatars', 'needs', 'verifications', 'verified', 'profiles', 'users']) b.delete(F.doc(db, c, u.uid));
           await b.commit();
         } catch (e) { me = u; tell(u); throw e; }
         await U.deleteUser(who);
@@ -183,7 +188,7 @@ window.makeFirebaseStore = async function (config, MOVES, ledger) {
       // Suspend first, so nothing new can happen, then close the account's open listings and pickups.
       async block(uid, on, steps) {
         const b = F.writeBatch(db); b.update(F.doc(db, 'users', uid), { blocked: on });
-        if (on) b.delete(F.doc(db, 'verified', uid));
+        if (on) { b.delete(F.doc(db, 'verified', uid)); b.delete(F.doc(db, 'needs', uid)); }
         const pub = F.doc(db, 'profiles', uid), old = (await F.getDoc(pub)).data(); if (old) b.update(pub, { off: on, verified: on ? false : old.verified });
         await b.commit();
         if (on) for (const [id, a] of steps) await F.runTransaction(db, async t => {

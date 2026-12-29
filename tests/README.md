@@ -21,6 +21,7 @@ The first run downloads the local Firebase. To run only some tests: `npm test --
 | `delivery` | Self pickup, free delivery, paid delivery, payment records |
 | `sale` | Low-price food: who can sell, price limit, price changes, counted apart from donations |
 | `chaos` | Eight people pressing random buttons at once; every record must still add up |
+| `needs` | "Food needed": what donors see, and what stays private |
 | `profiles` | Public profiles, reviews, what stays private |
 | `scores` | Contribution score, badges, leaderboards, suspicious handovers |
 | `extras` | WhatsApp sharing, ending soon alerts, posting again, records, deleting an account |

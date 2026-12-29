@@ -250,6 +250,18 @@ service cloud.firestore {
       }
     }
 
+    // "Food needed": what a recipient is looking for today. One each, for at most 24 hours.
+    // Donors see the amount and the area. There is no name, phone or address, and unknown fields are refused.
+    match /needs/{id} {
+      function n() { return request.resource.data; }
+      allow read: if isAdmin() || (active() && (uid() == id || me().role == 'donor'));
+      allow create, update: if active() && uid() == id && me().role == 'recipient'
+        && n().keys().hasOnly(['area', 'lat', 'lng', 'qty', 'type', 'created', 'until'])
+        && n().area == me().area && geoOk(n()) && n().qty is int && n().qty >= 1 && n().qty <= 1000 && n().type in ['any', 'veg']
+        && near(n().created) && n().until is int && n().until > now() && n().until <= now() + 86700000;
+      allow delete: if signedIn() && (uid() == id || isAdmin());
+    }
+
     // Public profiles of donors and delivery people. Recipients never have one. No phone, address or email here.
     match /profiles/{id} {
       function open(p) { return p.visible == true && p.off == false; }

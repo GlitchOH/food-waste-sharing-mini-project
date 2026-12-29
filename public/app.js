@@ -67,7 +67,7 @@ const LAST = 30 * MIN; // when food that nobody has taken is called "ending soon
 const LIVE = 300; // listings kept live; older ones are loaded only for Impact
 
 let store, me, posts = null, people = [], contacts = {}, photos = {}, photo = '', photoNew = false, editing = null, stops = [], view = '', timer, filled = '', sig = '', dayTouched = false;
-let rated = [], profile = null, pub = {}, pubKey = '', pubStop = null, pid = '', faces = {}, reviews = {}, face, choosing = null, reports = [], limits = null, verified = {}, request = null, requests = [], archive = new Map(), older = '', told = null, readUpTo = 0;
+let rated = [], profile = null, pub = {}, pubKey = '', pubStop = null, pid = '', faces = {}, reviews = {}, face, choosing = null, reports = [], needs = [], limits = null, verified = {}, request = null, requests = [], archive = new Map(), older = '', told = null, readUpTo = 0;
 
 /* small helpers */
 let busy = 0; // until when the current message should stay
@@ -180,6 +180,7 @@ function notices() {
     if (s === 'open' && same[0] === p.id && p.created > me.created && (me.role === 'recipient' || (me.role === 'volunteer' && p.methods.includes('free')))) add(p.donorId + p.created + 'new', p.created, `New ${p.price ? 'low-price ' : ''}food: ${f}, ${same.length > 1 ? same.length + ' packs of ' : ''}${p.qty} servings in ${p.area}${p.price ? ', ' + rs(p.price) + (same.length > 1 ? ' a pack' : ' in all') : ''}.`);
     if (s === 'requested' && MOVES.claim.ok(p, me) && !me.skipped.includes(p.id)) { const at = p.log.findLast(e => e.k === 'request')?.at || 0; if (at > me.created) add(p.id + 'ask' + at, at, `New ${p.method} delivery request${p.charge ? ' for ' + rs(p.charge) : ''}: ${f}, ${p.area} to ${p.destArea}.`); }
   }
+  about = '#give'; if (me.role === 'donor') for (const x of wanted()) if (x.created > me.created) add('need' + x.id + x.created, x.created, `${needText(x)} ${x.qty === 1 ? 'is' : 'are'} needed in ${x.area} before ${when(x.until)}.`);
   about = '#account'; if (request?.decided && request.status !== 'pending') add('ver' + request.decided, request.decided, request.status === 'approved' ? 'Your account is verified.' : `Your verification request was not approved.${request.reason ? ' ' + request.reason : ''}`);
   about = ''; for (const x of reports) if (x.by === me.uid && x.status === 'closed') add('rep' + x.id, x.closed, `An admin answered your report about ${x.food}: ${x.note}`);
   about = '#admin'; if (me.admin) { for (const q of requests) if (q.status === 'pending') add('req' + q.uid + q.created, q.created, `${q.name} asked to be verified.`); for (const x of reports) if (x.status === 'open') add('new' + x.id, x.created, `${x.name} reported a problem with ${x.food}.`); }
@@ -252,7 +253,12 @@ function part1(id, list, card, none) {
   const n = (shownParts[id] || 1) * PART, rest = list.length - n;
   draw(id, list.slice(0, n).map(card).join('') + (rest > 0 ? `<p class="more"><button class="alt" data-more="${id}">Show more (${rest})</button></p>` : '') || none);
 }
+// "Food needed": amounts and areas that recipients share with donors, without names
+const wanted = () => needs.filter(x => x.until > Date.now() && (km(me, x) ?? 0) <= NEAR_KM).sort((a, b) => a.until - b.until);
+const needText = x => `${Number(x.qty)} ${x.type === 'veg' ? 'veg ' : ''}${x.qty === 1 ? 'serving' : 'servings'}`;
 function drawGive() {
+  const w = wanted(); $('needed').hidden = !w.length;
+  draw('needlist', w.slice(0, 10).map(x => `<article class="item"><div class="top"><h3>${needText(x)}</h3><span>${left(x.until)}</span></div><p>Needed in ${esc(x.area)} before ${when(x.until)}${far(x)}</p><div class="acts"><button class="alt" data-fill="${esc(x.id)}">Post food for this</button></div></article>`).join(''));
   const live = p => ACTIVE.includes(state(p)) || MOVES.confirm.ok(p, me); // what needs attention comes first
   part1('posts', posts.filter(p => donorOf(p, me)).sort((a, b) => live(b) - live(a) || b.created - a.created), p => { const s = state(p), live = ACTIVE.includes(s), guest = s === 'reserved' && party(p, 'dest');
     return `<article class="item">${head(p, status(p))}${track(p)}${chosen(p)}${pic(p)}${facts(p)}${safety(p)}` +
@@ -263,6 +269,8 @@ function drawGive() {
 function drawCollect() {
   const rec = me.role === 'recipient', own = posts.filter(p => rec ? asker(p, me) : holder(p, me)), mine = own.filter(p => { const s = state(p); return rec ? ['requested', 'reserved', ...TAKEN].includes(s) || (s === 'collected' && !byHand(p.method)) : [...TAKEN, 'collected'].includes(s) || (s === 'delivered' && p.pay === 'pending'); }), past = own.filter(p => !mine.includes(p));
   $('minebox').hidden = !mine.length; $('pastbox').hidden = !past.length; $('reqbox').hidden = me.role !== 'volunteer'; $('fwbox').hidden = !rec;
+  const ask = rec && needs.find(x => x.id === me.uid && x.until > Date.now()); $('needbox').hidden = !rec; $('need').hidden = !!ask;
+  draw('myneed', ask ? `<article class="item mine"><div class="top"><h3>${needText(ask)}</h3><span>${left(ask.until)}</span></div><p>Donors near ${esc(ask.area)} can see that this is needed before ${when(ask.until)}. You will get an alert when someone posts food.</p><div class="acts"><button class="alt" data-unneed>I don't need it now</button></div></article>` : '');
   $('minehead').textContent = rec ? 'Your requests' : 'Your pickups'; $('pasthead').textContent = rec ? 'Past requests' : 'Past pickups';
   $('openhead').textContent = rec ? 'Food near you' : 'Food ready to collect'; $('openhint').textContent = rec ? 'Free food is shown first. Food businesses can also sell extra food at a low price, for pickup.' : 'Accept these to take food to people in need yourself, free of charge.';
   draw('mine', mine.map(rec ? askedCard : jobCard).join(''));
@@ -457,14 +465,14 @@ const keyOf = u => u && [u.uid, !!u.needsProfile, !!u.blocked].join();
 function onUser(u) {
   const change = keyOf(u) !== keyOf(me); me = u && { seen: 0, skipped: [], area: '', place: '', ...u };
   if (change) {
-    stops.forEach(f => f?.()); stops = []; posts = null; people = []; contacts = {}; photos = {}; filled = ''; verified = {}; request = null; requests = []; reports = []; choosing = null; rated = []; profile = null; pubShown = ''; reviews = {}; pubStop?.(); pubStop = null; pubKey = ''; archive = new Map(); older = ''; told = null; view = '';
+    stops.forEach(f => f?.()); stops = []; posts = null; people = []; contacts = {}; photos = {}; filled = ''; verified = {}; request = null; requests = []; reports = []; needs = []; choosing = null; rated = []; profile = null; pubShown = ''; reviews = {}; pubStop?.(); pubStop = null; pubKey = ''; archive = new Map(); older = ''; told = null; view = '';
     if (editing) stopEdit();
     if (u && !u.needsProfile && !u.blocked) {
       const bad = e => toast(e.message);
       stops.push(store.watchPosts(d => {
         posts = d.map(whole); for (const p of posts) archive.set(p.id, p);
         if (view === 'alerts' && !told) readAlerts(); if (view === 'impact') loadOlder(); render();
-      }, bad), store.watchMeta(m => { if ('verified' in m) verified = m.verified; if ('request' in m) request = m.request; if ('requests' in m) requests = m.requests; if ('reports' in m) reports = m.reports; if ('rated' in m) rated = m.rated; if ('profile' in m) { profile = m.profile; fillPublic(); } render(); }, bad, u.admin));
+      }, bad), store.watchMeta(m => { if ('verified' in m) verified = m.verified; if ('request' in m) request = m.request; if ('requests' in m) requests = m.requests; if ('reports' in m) reports = m.reports; if ('rated' in m) rated = m.rated; if ('needs' in m) needs = m.needs; if ('profile' in m) { profile = m.profile; fillPublic(); } render(); }, bad, u.admin, u.role));
       if (u.admin) stops.push(store.watchUsers(d => { people = d; render(); }, bad));
     }
   }
@@ -556,6 +564,10 @@ form('limits', async bad => {
   for (const k of Object.keys(STORE)) { const h = Number($('l' + k).value || 0); if (!(h >= 0 && h <= 168) || !$('l' + k).validity.valid) bad('l' + k, 'Enter hours from 0 to 168, in steps of 0.25.'); s[k] = Math.round(h * 60); }
   if (s.room + s.cold + s.hot && !s.source) bad('lsource', 'Enter who gave this advice. It is shown to donors.');
   await store.saveSettings(s); toast('Food safety limits saved.');
+});
+form('need', async bad => {
+  const qty = Number(val('nqty')), n = Date.now(); if (!Number.isInteger(qty) || qty < 1 || qty > 1000) bad('nqty', 'Enter servings as a whole number from 1 to 1000.');
+  await store.need({ area: me.area, lat: about(me.lat), lng: about(me.lng), qty, type: $('ntype').value, created: n, until: n + val('nwithin') * 60 * MIN }); $('need').reset(); toast('Donors near you can see this now.');
 });
 let reading = null;
 form('give', async bad => {
@@ -668,6 +680,11 @@ async function press(b, d) {
   if (d.edit) return startEdit(d.edit);
   if (d.again) return postAgain(d.again);
   if (d.more) { shownParts[d.more] = (shownParts[d.more] || 1) + 1; return render(); }
+  if ('unneed' in d) { await store.unneed(); return toast('Removed. Donors no longer see it.'); }
+  if (d.fill) {
+    const x = needs.find(y => y.id === d.fill); if (!x) return; if (editing) stopEdit(); if (!val('qty')) $('qty').value = x.qty; if (x.type === 'veg') $('type').value = 'veg';
+    showPaid(); $('v-give').scrollIntoView(); $('food').focus({ preventScroll: true }); return toast('Fill in the details of your food. Everyone who needs food can ask for it.');
+  }
   if (d.show) return showCard(d.show);
   if (d.jump) { const h = $(d.jump); h.scrollIntoView(); h.focus({ preventScroll: true }); return; }
   if ('csv' in d) return saveRecords();
@@ -729,7 +746,7 @@ async function press(b, d) {
 }
 // From an alert to the food it is about
 function showCard(to) {
-  if (to[0] === '#') { location.hash = to; return; }
+  if (to[0] === '#') { location.hash = to; if (to === '#give') setTimeout(() => $('needed').scrollIntoView({ block: 'center' }), 120); return; }
   location.hash = main();
   setTimeout(() => {
     const b = [...$('v-' + main()).querySelectorAll('button')].find(b => [b.dataset.id, b.dataset.edit, b.dataset.again, b.dataset.report].includes(to)), card = b?.closest('article');
@@ -770,7 +787,7 @@ function locate(i) {
 }
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return; const d = b.dataset;
-  if (!['do', 'demo', 'block', 'geo', 'edit', 'qty', 'eta', 'decide', 'choose', 'ask', 'skip', 'report', 'answer', 'rate', 'badreview', 'hide', 'void', 'again', 'more', 'show', 'jump', 'csv', 'leave'].some(k => k in d)) return;
+  if (!['do', 'demo', 'block', 'geo', 'edit', 'qty', 'eta', 'decide', 'choose', 'ask', 'skip', 'report', 'answer', 'rate', 'badreview', 'hide', 'void', 'again', 'more', 'fill', 'unneed', 'show', 'jump', 'csv', 'leave'].some(k => k in d)) return;
   if (d.sure) { armed = { key: tapKey(b), until: Date.now() + 5000 }; return arm(b); } // ask once more before a step that cannot be undone
   armed = null;
   b.disabled = true;

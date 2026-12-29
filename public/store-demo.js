@@ -31,7 +31,7 @@ window.makeDemoStore = function (MOVES, ledger) {
     const offer = (x, methods, fee, payer) => Object.assign(x, { methods, fee: fee || 0, payer: payer || '', maxKm: fee ? 15 : 0, dnote: fee ? 'Call from the gate.' : '' });
     const ask = (x, method) => { x.log.push({ k: 'request', by: 'r1', at: x.created, t: 'Mannuthy' }); return Object.assign(x, { status: 'requested', method, recipientId: 'r1', destArea: 'Mannuthy', destLat: 10.53, destLng: 76.27, charge: method === 'paid' ? x.fee : 0, pay: method === 'paid' ? 'pending' : '', dest: { uid: 'r1', name: users.r1.name, phone: users.r1.phone, place: users.r1.place } }); };
     const sales = f => [Object.assign(f('d5', 'Meals with fish curry', 4, 'non', 45, 110, 'hot', 'Fish', 'open'), { methods: ['buy'], price: 120 }), Object.assign(f('d5', 'Porotta and vegetable kurma', 2, 'veg', 25, 85, 'hot', 'Wheat, nuts', 'open'), { methods: ['buy'], price: 50 })];
-    const d = { users, reports: [], settings: NOLIMIT, verified: { d1: { name: users.d1.name, category: 'hostel', at: n } },
+    const d = { users, needs: { r1: { area: 'Mannuthy', lat: 10.53, lng: 76.27, qty: 30, type: 'veg', created: n, until: n + 300 * MIN } }, reports: [], settings: NOLIMIT, verified: { d1: { name: users.d1.name, category: 'hostel', at: n } },
       requests: { v2: { name: users.v2.name, category: 'ngo', contact: 'Sample Coordinator', regNo: 'SAMPLE-001', about: 'Collects extra food in the town every evening.', status: 'pending', reason: '', created: n, decided: 0 } },
       posts: [
         offer(p('d1', 'Rice, sambar and thoran', 35, 'veg', 60, 95, 'hot', 'None known', 'open'), ['free', 'self']), offer(p('d2', 'Chicken biriyani', 60, 'non', 50, 50, 'hot', 'Dairy, nuts', 'open'), ['free', 'paid', 'self'], 80, 'recipient'),
@@ -85,7 +85,7 @@ window.makeDemoStore = function (MOVES, ledger) {
   function user() { const i = meId(), u = load().users[i]; return u ? { admin: false, ...u, uid: i } : null; }
   function emit() {
     const d = load(); onPublic(d.settings); onUser(user());
-    if (onMeta) onMeta({ verified: d.verified, request: d.requests[meId()] || null, requests: user()?.admin ? Object.entries(d.requests).map(([uid, r]) => ({ uid, ...r })) : [], reports: d.reports.filter(r => user()?.admin || r.by === meId()), rated: d.ratings.filter(r => r.by === meId()).map(r => r.id), profile: d.profiles[meId()] || null });
+    if (onMeta) onMeta({ needs: Object.entries(d.needs || {}).map(([i, x]) => ({ ...x, id: i })).filter(x => user()?.role === 'donor' || x.id === meId()), verified: d.verified, request: d.requests[meId()] || null, requests: user()?.admin ? Object.entries(d.requests).map(([uid, r]) => ({ uid, ...r })) : [], reports: d.reports.filter(r => user()?.admin || r.by === meId()), rated: d.ratings.filter(r => r.by === meId()).map(r => r.id), profile: d.profiles[meId()] || null });
     if (onProfile) { const [i, cb] = onProfile; cb({ profile: shown(d, i), given: d.activity.filter(a => a.donorId === i), carried: d.activity.filter(a => a.volunteerId === i), ratings: d.ratings.filter(r => r.to === i && !r.hidden) }); }
     if (onLeaders) onLeaders({ profiles: Object.entries(d.profiles).filter(([, p]) => p.visible && !p.off).map(([i, p]) => ({ ...p, id: i })), activity: d.activity });
     if (onUsers) onUsers(Object.entries(d.users).map(([uid, u]) => ({ ...u, uid })));
@@ -130,6 +130,8 @@ window.makeDemoStore = function (MOVES, ledger) {
       save(all); emit();
     },
     async contact(pid, which) { const p = load().posts.find(p => p.id === pid); return !p ? null : which === 'dest' ? p.dest || null : { phone: p.phone, place: p.address }; },
+    async need(x) { const u = active(), all = load(); all.needs = { ...all.needs, [u.uid]: x }; save(all); emit(); },
+    async unneed() { const u = active(), all = load(); if (all.needs) delete all.needs[u.uid]; save(all); emit(); },
     async skip(ids) { const u = active(), all = load(); all.users[u.uid].skipped = ids; save(all); emit(); },
     async report(r) { active(); const all = load(); all.reports.unshift({ ...r, id: id() }); save(all); emit(); },
     async closeReport(rid, note) { admin(); const all = load(); Object.assign(all.reports.find(r => r.id === rid), { status: 'closed', note, closed: Date.now() }); save(all); emit(); },
@@ -139,13 +141,14 @@ window.makeDemoStore = function (MOVES, ledger) {
     async saveSettings(s) { admin(); const all = load(); all.settings = s; save(all); emit(); },
     async block(uid, on, steps) {
       const u = admin(), all = load(); all.users[uid].blocked = on; if (all.profiles[uid]) { all.profiles[uid].off = on; if (on) all.profiles[uid].verified = false; }
-      if (on) { delete all.verified[uid]; for (const [pid, a] of steps) { const p = all.posts.find(x => x.id === pid); if (p && MOVES[a].ok(p, u)) Object.assign(p, MOVES[a].set(u, p, {})); } }
+      if (on) { delete all.verified[uid]; if (all.needs) delete all.needs[uid]; for (const [pid, a] of steps) { const p = all.posts.find(x => x.id === pid); if (p && MOVES[a].ok(p, u)) Object.assign(p, MOVES[a].set(u, p, {})); } }
       save(all); emit();
     },
     async totals() { const d = load(), n = r => Object.values(d.profiles).filter(p => p.visible && !p.off && p.role === r).length; return { done: d.activity.filter(a => a.kind === 'done' && !a.void).length, donors: n('donor'), helpers: n('volunteer') }; },
     async leave() {
       const u = active(), all = load(), i = u.uid; if (/^[a-z]\d$/.test(i)) throw Error('Sample accounts cannot be deleted. Create your own account to try this.');
       for (const p of all.posts) { if (p.donorId === i) { p.phone = ''; p.address = ''; } if (p.recipientId === i) delete p.dest; }
+      if (all.needs) delete all.needs[i];
       for (const k of ['users', 'profiles', 'avatars', 'requests', 'verified']) delete all[k][i];
       save(all); setMe('');
     },

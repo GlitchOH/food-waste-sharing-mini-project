@@ -23,6 +23,9 @@ No time limit is built in. An admin can set one for each kind of storage under A
 ## Low-price food
 Only restaurants, hotels, bakeries and catering services can sell. The price is for the whole listing, at most ₹50 a serving (`MAX_PRICE` in `public/app.js`, and the same number in `firestore.rules`). ₹50 is this site's own choice, not an official figure. The buyer collects the food and pays the seller directly; the site handles no money. Sellers tick a box to say they have an FSSAI licence or registration, but the site does not check it. Free food is always listed first, and sales never count as donations, points, badges or ranking.
 
+## Food needed
+A recipient can say how many servings they need, for 24 hours at most. Donors within 25 km see the amount, the area and a rounded distance, never a name. It is saved in `needs`, one per recipient.
+
 ## Contribution score
 The full method is on the site under "How scores work". It is generated from `SCORE` and `BADGES` in `public/app.js`, so the page and the sums always match.
 - Volunteers (100): free deliveries completed 40, servings 20, reliability 20, reviews 20. Paid deliveries never count.
