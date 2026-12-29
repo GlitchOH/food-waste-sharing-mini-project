@@ -1,0 +1,143 @@
+{
+ "users": {
+  "d1": {
+   "name": "Sample Boys Hostel",
+   "role": "donor",
+   "place": "College Road",
+   "phone": "555 0101",
+   "blocked": false,
+   "created": 1798524392293
+  },
+  "d2": {
+   "name": "Sample Wedding Hall",
+   "role": "donor",
+   "place": "Market Junction",
+   "phone": "555 0102",
+   "blocked": false,
+   "created": 1798524392293
+  },
+  "d3": {
+   "name": "Sample Ladies Hostel",
+   "role": "donor",
+   "place": "Temple Road",
+   "phone": "555 0103",
+   "blocked": false,
+   "created": 1798524392293
+  },
+  "v1": {
+   "name": "Sample Volunteer",
+   "role": "volunteer",
+   "place": "",
+   "phone": "555 0104",
+   "blocked": false,
+   "created": 1798524392293
+  },
+  "a1": {
+   "name": "Sample Admin",
+   "role": "volunteer",
+   "place": "",
+   "phone": "555 0105",
+   "admin": true,
+   "blocked": false,
+   "created": 1798524392293
+  }
+ },
+ "posts": [
+  {
+   "id": "my8azip1fby3j5",
+   "donorId": "d1",
+   "donor": "Sample Boys Hostel",
+   "place": "College Road",
+   "food": "Rice, sambar and thoran",
+   "qty": 35,
+   "type": "veg",
+   "cooked": 1798520792293,
+   "by": 1798530092293,
+   "created": 1798520792293,
+   "status": "open",
+   "volunteerId": "",
+   "volunteer": "",
+   "phone": "555 0101"
+  },
+  {
+   "id": "my8azip1w5q0tv",
+   "donorId": "d2",
+   "donor": "Sample Wedding Hall",
+   "place": "Market Junction",
+   "food": "Chicken biriyani",
+   "qty": 60,
+   "type": "non",
+   "cooked": 1798518992293,
+   "by": 1798527392293,
+   "created": 1798518992293,
+   "status": "open",
+   "volunteerId": "",
+   "volunteer": "",
+   "phone": "555 0102"
+  },
+  {
+   "id": "my8azip19e9o3e",
+   "donorId": "d3",
+   "donor": "Sample Ladies Hostel",
+   "place": "Temple Road",
+   "food": "Chapati and kadala curry",
+   "qty": 18,
+   "type": "veg",
+   "cooked": 1798522592293,
+   "by": 1798533392293,
+   "created": 1798522592293,
+   "status": "open",
+   "volunteerId": "",
+   "volunteer": "",
+   "phone": "555 0103"
+  },
+  {
+   "id": "my8azip14upyn3",
+   "donorId": "d2",
+   "donor": "Sample Wedding Hall",
+   "place": "Market Junction",
+   "food": "Sadya items",
+   "qty": 80,
+   "type": "veg",
+   "cooked": 1798506392293,
+   "by": 1798517192293,
+   "created": 1798506392293,
+   "status": "delivered",
+   "volunteerId": "v1",
+   "volunteer": "Sample Volunteer",
+   "phone": "555 0102"
+  },
+  {
+   "id": "my8azip1xt73t6",
+   "donorId": "d1",
+   "donor": "Sample Boys Hostel",
+   "place": "College Road",
+   "food": "Idli and chutney",
+   "qty": 25,
+   "type": "veg",
+   "cooked": 1798500392293,
+   "by": 1798512392293,
+   "created": 1798500392293,
+   "status": "delivered",
+   "volunteerId": "v1",
+   "volunteer": "Sample Volunteer",
+   "phone": "555 0101"
+  },
+  {
+   "id": "my8azip1kqisar",
+   "donorId": "d3",
+   "donor": "Sample Ladies Hostel",
+   "place": "Temple Road",
+   "food": "Lemon rice",
+   "qty": 12,
+   "type": "veg",
+   "cooked": 1798494392293,
+   "by": 1798506392293,
+   "created": 1798500392293,
+   "status": "open",
+   "volunteerId": "",
+   "volunteer": "",
+   "phone": "555 0103"
+  }
+ ]
+}

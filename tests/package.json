@@ -1,0 +1,12 @@
+{
+  "name": "baakki-tests",
+  "private": true,
+  "description": "Browser tests for Baakki, run against a local copy of Firebase",
+  "scripts": { "test": "node run.js" },
+  "devDependencies": {
+    "axe-core": "^4.10.0",
+    "firebase": "12.19.0",
+    "firebase-tools": "^14.0.0",
+    "playwright": "1.63.0"
+  }
+}

@@ -46,3 +46,6 @@ Each listing can have one optional photo, and each profile one logo or photo. Th
 - Payments happen between people. The site only records them.
 - Two people who work together with two accounts can still confirm false handovers. Admin > Contribution check lists unusual ones, and an admin can leave them out.
 - The leaderboard reads up to 3,000 records per visit, and Firebase's free plan has a daily read limit. Watch the Usage page if many people visit.
+
+## Tests
+See `tests/README.md`. They run against a local copy of Firebase, never the real project.
